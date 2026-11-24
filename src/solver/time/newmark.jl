@@ -205,7 +205,7 @@ end
 struct NewmarkStageCache{StageType, SolverType, T}
     # The nonlinear problem one Newmark step poses: solve for the displacement and the condensed
     # internal variables, then reconstruct the velocity. The operator lives on it -- one owner, as for
-    # `NewtonRaphsonSolverCache`.
+    # `MultiLevelNewtonRaphsonSolverCache`.
     stage_function::StageType
     nlsolver::SolverType
     # The stage unknowns and the previous state gathered into the stage numbering.

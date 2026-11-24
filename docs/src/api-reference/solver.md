@@ -15,6 +15,12 @@ SchurComplementLinearSolver
 ```@docs
 NewtonRaphsonSolver
 MultiLevelNewtonRaphsonSolver
+FreshJacobian
+FrozenJacobian
+RecycledJacobian
+Thunderbolt.setup_jacobian_cache
+EisenstatWalkerForcing
+Thunderbolt.setup_forcing_cache
 Thunderbolt.AbstractStageFunction
 Thunderbolt.update_stage_linearization!
 Thunderbolt.evaluate_stage_residual!

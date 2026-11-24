@@ -241,7 +241,7 @@ end
 # solves one linear system and deliberately gets no method, so pairing a continuation controller with
 # a linear problem fails by naming the stage instead of inventing a rate.
 contraction_rate_cache(cache::BackwardEulerSolverCache) = contraction_rate_cache(cache.stage)
-contraction_rate_cache(stage::BackwardEulerStageCache) = global_newton_cache(stage.nlsolver)
+contraction_rate_cache(stage::BackwardEulerStageCache) = stage.nlsolver
 
 restore_state!(u::AbstractVector, uprev::AbstractVector, cache::BackwardEulerSolverCache) =
     restore_state!(u, uprev, cache.stage)
@@ -422,7 +422,7 @@ setup_stage_nlsolver_cache(
     solver::MultiLevelNewtonRaphsonSolver,
     local_solver_cache,
     ndofs_linear,
-) = _setup_multilevel_newton_cache(sf, local_solver_cache, solver.newton, ndofs_linear)
+) = setup_solver_cache(sf, solver.newton, local_solver_cache)
 
 function setup_stage_nlsolver_cache(
     sf,
@@ -441,59 +441,6 @@ function setup_stage_nlsolver_cache(
     # Nothing is condensed, so the stage unknowns *are* the linear system and the plain Newton's own
     # setup sizes it correctly from `stage_size`.
     return setup_solver_cache(sf, solver)
-end
-
-"""
-    _setup_multilevel_newton_cache(sf, local_solver_cache, newton, ndofs)
-
-Wrap an already built stage into a [`MultiLevelNewtonRaphsonSolverCache`](@ref).
-
-The operator the stage carries is the only thing that differs between time schemes: backward Euler
-hands over the assembled linearization directly, Newmark hands over the same operator wrapped in a
-[`InertiaStageOperator`](@ref) that adds the inertia contribution.
-
-`ndofs` sizes the linear system, which for a condensed function is shorter than the stage's unknowns
--- the internal variables are condensed at quadrature point level and never enter it.
-"""
-function _setup_multilevel_newton_cache(sf, local_solver_cache, newton, ndofs)
-    T = Float64
-    f = getfunction(sf)
-    op = getoperator(sf)
-    residual = Vector{T}(undef, ndofs)
-    Δu = Vector{T}(undef, ndofs)
-
-    # Connect both solver caches. Same materialization as the plain Newton's `setup_solver_cache`:
-    # `KrylovMGSolver` reaches `init` as a description and has to be built into a LinearSolve
-    # algorithm with its `precs` callable first, and it carries its own iteration budget.
-    J = getJ(op)
-    inner_prob = LinearSolve.LinearProblem(J, residual; u0 = Δu)
-    maxiters = _linear_maxiters(newton.inner_solver)
-    init_kw = maxiters === nothing ? (;) : (; maxiters = maxiters)
-    inner_cache = init(
-        inner_prob,
-        _materialize_inner_solver(f, newton.inner_solver);
-        alias = LinearAliasSpecifier(alias_A = true, alias_b = true),
-        init_kw...,
-    )
-    @assert inner_cache.b === residual
-    @assert inner_cache.A === J
-
-    newton_cache = NewtonRaphsonSolverCache(
-        residual,
-        newton,
-        inner_cache,
-        _build_forcing_cache(newton.forcing, inner_cache, T),
-        T[],
-        0,
-    )
-
-    cache = MultiLevelNewtonRaphsonSolverCache(
-        newton_cache, # setup_solver_cache(G, solver.newton),
-        local_solver_cache, #setup_solver_cache(L, solver.local_newton), # FIXME pass
-    )
-    @debug "Setting up Multi-Level Newton-Raphson solver." _group=:nlsolve
-    # @debug cache _group=:nlsolve
-    return cache
 end
 
 # TODO Refactor the setup into generic parts and use multiple dispatch for the specifics.

@@ -218,8 +218,7 @@ function perform_step!(
     return true
 end
 
-contraction_rate_cache(cache::HomotopyPathSolverCache) =
-    global_newton_cache(cache.inner_solver_cache)
+contraction_rate_cache(cache::HomotopyPathSolverCache) = cache.inner_solver_cache
 
 # A rejected load step discards the trial `q` along with `u`, so the correctors computed for it have
 # to go too -- the generic `restore_state!` only copies.

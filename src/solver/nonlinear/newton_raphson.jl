@@ -41,119 +41,19 @@ mutable struct EisenstatWalkerForcingCache{T}
 end
 
 """
-    NewtonRaphsonSolver{T}
+    setup_forcing_cache(forcing, linear_solver_cache, T)
+    update_linear_tolerance!(forcing_cache, linear_solver_cache, residualnorm, iter)
 
-Classical Newton-Raphson solver to solve nonlinear problems of the form `F(u) = 0`.
+The two methods a forcing strategy implements. The first builds its state for a linear solver cache,
+or returns `nothing` where there is no tolerance to adapt. The second is called before the linear
+solve of Newton iteration `iter` with the norm of the residual which is the right hand side.
 
-It solves an [`AbstractStageFunction`](@ref), so what it needs from a problem is that stage's
-[`update_stage_linearization!`](@ref) and [`evaluate_stage_residual!`](@ref), not a method on the
-semidiscrete function itself.
-
-If `simplified_newton = true`, the Jacobian (and preconditioner) assembled at the first
-Newton iteration is reused for all subsequent iterations. Only the residual is recomputed
-via [`evaluate_stage_residual!`](@ref) each step. This saves Jacobian assembly and factorization
-cost per step at the expense of slower outer convergence.
-
-Either way the Jacobian is assembled only for a step that is taken, so after a solve it belongs to the
-iterate before the converged one.
+`forcing = nothing` solves every linear system to the tolerance of the linear solver.
 """
-Base.@kwdef struct NewtonRaphsonSolver{T} <: AbstractNonlinearSolver
-    # Convergence tolerance
-    tol::T = 1e-4
-    # Maximum number of iterations
-    max_iter::Int = 100
-    # Read once, by `setup_solver_cache`. Untyped because the field takes both a `LinearSolve`
-    # algorithm and a `KrylovMGSolver` description, which share no supertype -- and because the whole
-    # solver stack above it (this solver, its cache, the stage, the time scheme, the integrator)
-    # would otherwise be respecialized per linear solver choice for a value read at setup.
-    inner_solver::Any = LinearSolve.KrylovJL_GMRES()
-    # Called once per Newton iteration, so dynamic dispatch here costs nothing measurable. Untyped
-    # because the monitor protocol is a pair of methods (`nonlinear_step_monitor`,
-    # `nonlinear_finalize_monitor`), not a subtype relation, so a user monitor is any type at all.
-    monitor::Any = DefaultProgressMonitor()
-    enforce_monotonic_convergence::Bool = true
-    # Adaptive linear solver tolerance (Eisenstat-Walker); only active for iterative solvers.
-    forcing::Union{Nothing, EisenstatWalkerForcing} = nothing
-    # When true, reuse the Jacobian and preconditioner from the first Newton iteration.
-    simplified_newton::Bool = false
-end
-
-# The operator is deliberately absent: it belongs to the `AbstractStageFunction` being solved, which
-# is what knows which nonlinear problem this is. One owner, so a scheme cannot hand the solver one
-# operator and the cache another.
-mutable struct NewtonRaphsonSolverCache{ResidualType, T} <: AbstractNonlinearSolverCache
-    # Cache for the right hand side f(u)
-    residual::ResidualType
-    #
-    const parameters::NewtonRaphsonSolver{T}
-    # LinearSolve's cache is legitimately specialized on its algorithm; nothing above it is. Held
-    # untyped so this cache -- and every stage and scheme cache that holds one -- has the same type
-    # for every linear solver. `_newton_increment_step!` is the function barrier that recovers
-    # specialization for the vector sized work: one dispatch per Newton iteration.
-    linear_solver_cache::Any
-    forcing_cache::Union{Nothing, EisenstatWalkerForcingCache{T}}
-    Θks::Vector{T} # TODO modularize this
-    #
-    iter::Int
-end
-
-"""
-    global_newton_cache(cache)
-
-The Newton cache carrying the global convergence history (`Θks`) and the Newton
-parameters. A plain Newton cache is its own; a wrapping cache (multi-level) returns the
-cache it wraps. The Deuflhard continuation controllers go through this instead of reaching
-for `cache.Θks` directly, which is a layout only one of the two cache types has.
-"""
-global_newton_cache(cache) = cache
-
-function Base.show(io::IO, cache::NewtonRaphsonSolverCache)
-    println(io, "NewtonRaphsonSolverCache:")
-    Base.show(io, cache.parameters)
-end
-
-"""
-    setup_solver_cache(sf::AbstractStageFunction, solver::NewtonRaphsonSolver)
-
-Allocate the Newton work buffers for the stage `sf`.
-
-The residual is sized by the *linear system*, i.e. by [`uncondensed_range`](@ref), not by the stage's
-unknowns. The two coincide unless the function condenses internal variables at quadrature point
-level, in which case the condensed tail lives in the solution vector but has no equation in the
-global system -- and `apply_zero!` would refuse a right hand side longer than the matrix.
-"""
-function setup_solver_cache(sf::AbstractStageFunction, solver::NewtonRaphsonSolver{T}) where {T}
-    @unpack inner_solver = solver
-    f = getfunction(sf)
-    op = getoperator(sf)
-    J = getJ(op)
-    nlinear = length(uncondensed_range(sf))
-    residual = Vector{T}(undef, nlinear)
-    Δu = Vector{T}(undef, nlinear)
-
-    # Connect both solver caches
-    inner_prob  = LinearSolve.LinearProblem(J, residual; u0 = Δu)
-    maxiters    = _linear_maxiters(inner_solver)
-    init_kw     = maxiters === nothing ? (;) : (; maxiters = maxiters)
-    inner_cache = init(inner_prob, _materialize_inner_solver(f, inner_solver); alias = LinearAliasSpecifier(alias_A = true, alias_b = true), init_kw...)
-    @assert inner_cache.b === residual
-    @assert inner_cache.A === J
-
-    NewtonRaphsonSolverCache(
-        residual,
-        solver,
-        inner_cache,
-        _build_forcing_cache(solver.forcing, inner_cache, T),
-        T[],
-        0,
-    )
-end
-
-# Build the Eisenstat-Walker forcing cache only when the linear solver is a Krylov
-# (iterative) method — direct factorizations have no tolerance to adapt.
-_build_forcing_cache(::Nothing, inner_cache, ::Type) = nothing
-function _build_forcing_cache(f::EisenstatWalkerForcing, inner_cache, ::Type{T}) where {T}
-    if !(inner_cache.alg isa LinearSolve.AbstractKrylovSubspaceMethod)
+setup_forcing_cache(::Nothing, linear_solver_cache, ::Type) = nothing
+# Direct factorizations have no tolerance to adapt.
+function setup_forcing_cache(f::EisenstatWalkerForcing, linear_solver_cache, ::Type{T}) where {T}
+    if !(linear_solver_cache.alg isa LinearSolve.AbstractKrylovSubspaceMethod)
         @warn "EisenstatWalkerForcing requires a Krylov linear solver; adaptive tolerance disabled." maxlog=1
         return nothing
     end
@@ -164,9 +64,13 @@ function _build_forcing_cache(f::EisenstatWalkerForcing, inner_cache, ::Type{T})
     )
 end
 
-# No-op for direct solvers or when forcing is disabled.
-_ew_prestep!(::Nothing, linear_solver_cache, residualnorm, iter) = nothing
-function _ew_prestep!(fc::EisenstatWalkerForcingCache, linear_solver_cache, residualnorm, iter)
+update_linear_tolerance!(::Nothing, linear_solver_cache, residualnorm, iter) = nothing
+function update_linear_tolerance!(
+    fc::EisenstatWalkerForcingCache,
+    linear_solver_cache,
+    residualnorm,
+    iter,
+)
     p = fc.p
     if iter == 0
         fc.η = min(p.η₀, p.ηₘₐₓ)
@@ -188,14 +92,145 @@ function _ew_prestep!(fc::EisenstatWalkerForcingCache, linear_solver_cache, resi
 end
 
 """
+    FreshJacobian()
+
+Ordinary Newton [Deu:2004:nmn; Sec. 2.2.1](@cite): every step is taken with the Jacobian of its own
+iterate.
+"""
+struct FreshJacobian end
+
+"""
+    FrozenJacobian()
+
+Simplified Newton [Deu:2004:nmn; Sec. 2.2.2](@cite): the Jacobian of the initial guess, and whatever
+the linear solver built from it, serves every step of the solve. This saves the assembly and the
+factorization of the later steps at the expense of linear convergence.
+"""
+struct FrozenJacobian end
+
+"""
+    RecycledJacobian(; Θmax = 1/4, max_age = 20, Δt_tol = 0.3)
+
+Newton-like iteration [Deu:2004:nmn; Sec. 2.1.3](@cite) with a Jacobian which outlives the solve it
+was assembled in: a solve starts with the matrix, the factorization and the preconditioner the
+previous one ended with. A new Jacobian is assembled at the current iterate if
+
+  * the last step contracted the residual by a factor worse than `Θmax`,
+  * the Jacobian has served `max_age` solves, or
+  * the time step size differs from the one it was assembled for by more than the fraction `Δt_tol`.
+
+A solve which fails with a recycled Jacobian is repeated from its initial guess with a
+[`FreshJacobian`](@ref), so recycling can cost iterations but not a time step.
+"""
+Base.@kwdef struct RecycledJacobian
+    Θmax::Float64 = 1 / 4
+    max_age::Int = 20
+    Δt_tol::Float64 = 0.3
+end
+
+mutable struct RecycledJacobianCache
+    const parameters::RecycledJacobian
+    # Solves the Jacobian has served. Negative if there is none to recycle.
+    age::Int
+    # Time step size the Jacobian was assembled for
+    Δt::Float64
+end
+
+"""
+    setup_jacobian_cache(strategy)
+    needs_new_jacobian(jacobian_cache, sf, iter, Θ) -> Bool
+    jacobian_assembled!(jacobian_cache, sf)
+    solve_finished!(jacobian_cache, converged)
+    fallback_jacobian(jacobian_cache)
+
+The methods a Jacobian strategy implements, of which only `needs_new_jacobian` is mandatory. It
+decides whether the step from iterate `iter` of the stage `sf` is taken with a Jacobian assembled
+there, or with the one at hand. `Θ` is the residual contraction of the step which led to this
+iterate, and `NaN` for the initial guess.
+
+The cache lives as long as the solver cache, which is what lets a strategy carry a Jacobian from one
+solve into the next. The Newton iteration reports each assembly and the outcome of each solve to it,
+and repeats a failed solve with the `fallback_jacobian`, if the strategy names one.
+"""
+setup_jacobian_cache(strategy) = strategy
+setup_jacobian_cache(strategy::RecycledJacobian) = RecycledJacobianCache(strategy, -1, NaN)
+
+needs_new_jacobian(::FreshJacobian, sf, iter, Θ) = true
+needs_new_jacobian(::FrozenJacobian, sf, iter, Θ) = iter == 0
+function needs_new_jacobian(cache::RecycledJacobianCache, sf, iter, Θ)
+    (; Θmax, max_age, Δt_tol) = cache.parameters
+    iter > 0 && return Θ > Θmax
+    cache.age < 0 && return true
+    Δt = stage_context(sf).Δt
+    return cache.age ≥ max_age || abs(Δt - cache.Δt) > Δt_tol * abs(cache.Δt)
+end
+
+jacobian_assembled!(jacobian_cache, sf) = nothing
+function jacobian_assembled!(cache::RecycledJacobianCache, sf)
+    cache.age = 0
+    cache.Δt = stage_context(sf).Δt
+    return nothing
+end
+
+solve_finished!(jacobian_cache, converged::Bool) = nothing
+function solve_finished!(cache::RecycledJacobianCache, converged::Bool)
+    cache.age = converged ? cache.age + 1 : -1
+    return nothing
+end
+
+fallback_jacobian(jacobian_cache) = nothing
+fallback_jacobian(::RecycledJacobianCache) = FreshJacobian()
+
+"""
+    NewtonRaphsonSolver{T}
+
+Newton-Raphson solver to solve nonlinear problems of the form `F(u) = 0`.
+
+It solves an [`AbstractStageFunction`](@ref), so what it needs from a problem is that stage's
+[`update_stage_linearization!`](@ref) and [`evaluate_stage_residual!`](@ref), not a method on the
+semidiscrete function itself.
+
+It is the [`MultiLevelNewtonRaphsonSolver`](@ref) of a problem without a local level, and shares its
+iteration.
+
+`jacobian` decides which steps are taken with a new Jacobian: [`FreshJacobian`](@ref) (ordinary
+Newton), [`FrozenJacobian`](@ref) (simplified Newton) or [`RecycledJacobian`](@ref) (Jacobian kept
+across solves). Whichever it is, the Jacobian is assembled only for a step that is taken, so after a
+solve it belongs to an iterate before the converged one.
+
+`forcing` adapts the tolerance of an iterative linear solver to the progress of the Newton iteration,
+see [`EisenstatWalkerForcing`](@ref).
+"""
+Base.@kwdef struct NewtonRaphsonSolver{T} <: AbstractNonlinearSolver
+    # Convergence tolerance
+    tol::T = 1e-4
+    # Maximum number of iterations
+    max_iter::Int = 100
+    # Read once, by `setup_solver_cache`. Untyped because the field takes both a `LinearSolve`
+    # algorithm and a `KrylovMGSolver` description, which share no supertype -- and because the whole
+    # solver stack above it (this solver, its cache, the stage, the time scheme, the integrator)
+    # would otherwise be respecialized per linear solver choice for a value read at setup.
+    inner_solver::Any = LinearSolve.KrylovJL_GMRES()
+    # Called once per Newton iteration, so dynamic dispatch here costs nothing measurable. Untyped
+    # because the monitor protocol is a pair of methods (`nonlinear_step_monitor`,
+    # `nonlinear_finalize_monitor`), not a subtype relation, so a user monitor is any type at all.
+    monitor::Any = DefaultProgressMonitor()
+    enforce_monotonic_convergence::Bool = true
+    # Both are protocols of a few methods called once per Newton iteration, like the monitor. See
+    # `setup_forcing_cache` and `setup_jacobian_cache`.
+    forcing::Any = nothing
+    jacobian::Any = FreshJacobian()
+end
+
+"""
     _newton_increment_step!(u, sf, cache, linear_solver_cache, t, f, reset_increment) -> (ok, ‖Δu‖)
 
 Solve `J Δu = r` for the current Newton increment and subtract it from `u`.
 
-The linear cache is an argument rather than a field read of `cache`. [`NewtonRaphsonSolverCache`](@ref)
-holds it untyped so that the Newton stack is not specialized on the linear algorithm; this call is
-the one place per Newton iteration where that costs a dispatch, and every vector sized operation
-happens on the specialized side of it.
+The linear cache is an argument rather than a field read of `cache`.
+[`MultiLevelNewtonRaphsonSolverCache`](@ref) holds it untyped so that the Newton stack is not
+specialized on the linear algorithm; this call is the one place per Newton iteration where that costs
+a dispatch, and every vector sized operation happens on the specialized side of it.
 
 `reset_increment` zeroes `Δu` before the solve. The Eisenstat-Walker criterion is relative to ‖r₀‖,
 which a warm started increment satisfies trivially — Krylov.jl would then return after 0–1 steps.
@@ -203,8 +238,6 @@ which a warm started increment satisfies trivially — Krylov.jl would then retu
 ‖Δu‖ is returned in the residual's precision, which is the one the convergence history `Θks` is kept
 in. That also keeps the return type inferable at the call sites, where only `linear_solver_cache` is
 of unknown type.
-
-Shared by the plain and the multilevel Newton, whose linear steps are the same.
 """
 function _newton_increment_step!(u, sf, cache, linear_solver_cache, t, f, reset_increment::Bool)
     T = eltype(cache.residual)
@@ -222,126 +255,4 @@ function _newton_increment_step!(u, sf, cache, linear_solver_cache, t, f, reset_
     # not by the increment.
     @inbounds @views u[uncondensed_range(sf)] .-= Δu
     return (true, convert(T, norm(Δu)))
-end
-
-"""
-    _update_newton_linearization!(cache, sf, u) -> Bool
-
-Assemble the residual and the Jacobian at `u`, eliminate the constraints from both and notify the
-linear solver that its matrix and preconditioner are out of date. `false` if the stage failed.
-"""
-function _update_newton_linearization!(cache::NewtonRaphsonSolverCache, sf, u)
-    (; residual, linear_solver_cache) = cache
-    fill!(residual, 0.0)
-    @timeit_debug "update operator" update_stage_linearization!(sf, residual, u) || return false
-    @timeit_debug "elimination" eliminate_constraints_from_linearization!(cache, sf)
-    linear_solver_cache.isfresh = true
-    linear_solver_cache.precsisfresh = true
-    return true
-end
-
-"""
-    nlsolve!(z, sf::AbstractStageFunction, cache, t)
-
-Solve the stage `sf` for its unknowns `z`.
-
-`t` is the time, used for monitoring only. Everything the operator needs travels in
-`stage_parameters(sf)`, a [`StageEvaluation`](@ref): the time the step is solved at is its `ctx`,
-the previous solution and reconstructed rates are its `slots`, and its `p` is the parameter bag
-`FerriteOperators` hands the elements through `query_cell_parameters`.
-
-`p` carries the **parameters being optimized**, so that a solve can be differentiated with respect
-to them. Note "being optimized", not "the model's parameters": a material with ten parameters of
-which nine are known from experiment contributes exactly one entry to `p`, so calibrating it is a 1D
-problem rather than a 10D one. The known nine stay in the model struct. Time and history are `ctx`
-and `slots` and never belong here.
-
-A stage with nothing to optimize leaves `p` at `nothing`, which is the common case;
-`RSAFDQ20223DFunction` is the exception, passing the solver-supplied chamber reference volumes.
-"""
-function nlsolve!(
-    u::AbstractVector{T},
-    sf::AbstractStageFunction,
-    cache::NewtonRaphsonSolverCache,
-    t,
-) where {T}
-    f = getfunction(sf)
-    op = getoperator(sf)
-    @unpack residual, linear_solver_cache, Θks = cache
-    monitor = cache.parameters.monitor
-    simplified = cache.parameters.simplified_newton
-    cache.iter = -1
-    residualnormprev = 0.0
-    incrementnormprev = 0.0
-    resize!(Θks, 0)
-    while true
-        cache.iter += 1
-        # Iteration 0 always takes a step. After that the residual alone decides whether another one
-        # follows, so the converged iterate costs no Jacobian assembly and factorization.
-        if cache.iter == 0
-            _update_newton_linearization!(cache, sf, u) || return false
-        else
-            fill!(residual, 0.0)
-            @timeit_debug "update residual" evaluate_stage_residual!(sf, residual, u) ||
-                                            return false
-            @timeit_debug "elimination" eliminate_constraints_from_residual!(cache, sf)
-        end
-
-        residualnorm = residual_norm(cache, sf)
-        if residualnorm < cache.parameters.tol && cache.iter > 0
-            push!(Θks, 0.0)
-            break
-        elseif cache.iter > cache.parameters.max_iter
-            push!(Θks, Inf)
-            @debug "Reached maximum Newton iterations. Aborting. ||r|| = $residualnorm" _group=:nlsolve
-            return false
-        elseif any(isnan.(residualnorm))
-            push!(Θks, Inf)
-            @debug "Newton-Raphson diverged. Aborting. ||r|| = $residualnorm" _group=:nlsolve
-            return false
-        end
-
-        # Simplified Newton: reuse Jacobian and preconditioner from iter 0.
-        if cache.iter > 0 && !simplified
-            _update_newton_linearization!(cache, sf, u) || return false
-        end
-
-        _ew_prestep!(cache.forcing_cache, linear_solver_cache, residualnorm, cache.iter)
-        solve_succeeded, incrementnorm = _newton_increment_step!(
-            u,
-            sf,
-            cache,
-            linear_solver_cache,
-            t,
-            f,
-            cache.forcing_cache !== nothing,
-        )
-        solve_succeeded || return false
-
-        if cache.iter > 0
-            Θk = min(residualnorm/residualnormprev, incrementnorm/incrementnormprev)
-            if residualnormprev ≈ 0.0 || incrementnormprev ≈ 0.0
-                push!(Θks, 0.0)
-            else
-                push!(Θks, Θk)
-            end
-            # Try to prevent oversolving when we really just wanted to force the solve to happen once.
-            if residualnorm < eps(T) || incrementnorm < eps(T)
-                break
-            end
-            if cache.parameters.enforce_monotonic_convergence && Θk ≥ 1.0
-                @debug "Newton-Raphson diverged. Aborting. ||r|| = $residualnorm" _group=:nlsolve
-                return false
-            end
-        end
-
-        # if incrementnorm < cache.parameters.tol
-        #     break
-        # end
-
-        residualnormprev  = residualnorm
-        incrementnormprev = incrementnorm
-    end
-    nonlinear_finalize_monitor(cache, t, f, monitor)
-    return true
 end

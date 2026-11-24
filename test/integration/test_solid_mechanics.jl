@@ -145,6 +145,26 @@ CountingNewtonMonitor() = CountingNewtonMonitor(0)
 Thunderbolt.nonlinear_step_monitor(cache, t, f, u, m::CountingNewtonMonitor) = (m.steps += 1)
 Thunderbolt.nonlinear_finalize_monitor(cache, t, f, m::CountingNewtonMonitor) = nothing
 
+# Counts the Jacobian assemblies of the strategy it wraps. It is a strategy of its own by forwarding
+# the methods `Thunderbolt.setup_jacobian_cache` documents, and shares its counter with its cache so
+# that a test can read it off the strategy it handed to the solver.
+struct CountingJacobian{S}
+    inner::S
+    assemblies::Base.RefValue{Int}
+end
+CountingJacobian(inner) = CountingJacobian(inner, Ref(0))
+Thunderbolt.setup_jacobian_cache(c::CountingJacobian) =
+    CountingJacobian(Thunderbolt.setup_jacobian_cache(c.inner), c.assemblies)
+Thunderbolt.needs_new_jacobian(c::CountingJacobian, sf, iter, Θ) =
+    Thunderbolt.needs_new_jacobian(c.inner, sf, iter, Θ)
+Thunderbolt.jacobian_assembled!(c::CountingJacobian, sf) =
+    (c.assemblies[] += 1; Thunderbolt.jacobian_assembled!(c.inner, sf))
+Thunderbolt.solve_finished!(c::CountingJacobian, converged::Bool) =
+    Thunderbolt.solve_finished!(c.inner, converged)
+Thunderbolt.fallback_jacobian(c::CountingJacobian) = Thunderbolt.fallback_jacobian(c.inner)
+Thunderbolt.assembles_with_residual(c::CountingJacobian, local_solver_cache) =
+    Thunderbolt.assembles_with_residual(c.inner, local_solver_cache)
+
 struct TestCalciumHatField end
 Thunderbolt.setup_coefficient_cache(coeff::TestCalciumHatField, ::QuadratureRule, ::SubDofHandler) =
     coeff
@@ -787,7 +807,7 @@ end
         @test uprev[3*8+1] ≤ u[3*8+1]
     end
     # Linear problem => check that Newton converges in 1 step.
-    @test length(integrator.cache.stage.nlsolver.global_solver_cache.Θks) == 1
+    @test length(integrator.cache.stage.nlsolver.Θks) == 1
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
     @test integrator.u[3*8+1] ≈ 0.05 atol=1e-5
     @test integrator.u[(3*8+2):end] ≈ zeros(5) atol=1e-5
@@ -1134,7 +1154,7 @@ end
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 200,
                 tol = 1e-8,
-                simplified_newton = true,
+                jacobian = FrozenJacobian(),
                 enforce_monotonic_convergence = false,
             ),
             Δt,
@@ -1154,7 +1174,7 @@ end
             NewtonRaphsonSolver(
                 tol = 1e-8,
                 enforce_monotonic_convergence = false,
-                simplified_newton = true,
+                jacobian = FrozenJacobian(),
             ),
             NewtonRaphsonSolver(
                 tol = 1e-8,
@@ -1164,7 +1184,7 @@ end
             NewtonRaphsonSolver(
                 tol = 1e-8,
                 forcing = EisenstatWalkerForcing(),
-                simplified_newton = true,
+                jacobian = FrozenJacobian(),
                 enforce_monotonic_convergence = false,
             ),
         )
@@ -1172,6 +1192,36 @@ end
             @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
             @test integrator.u ≈ reference.u rtol=1e-8
         end
+    end
+
+    # The creep problem is linear and stepped at a constant `Δt`, so its Jacobian never changes: a
+    # strategy which carries it across the time steps assembles it once, where one which does not
+    # assembles it in every step.
+    @testset "Viscoelastic creep with a recycled Jacobian" begin
+        reference = solve_viscoelastic_creep(direct)
+        nsteps = reference.stats.naccept
+
+        per_step = CountingJacobian(FrozenJacobian())
+        solve_viscoelastic_creep(
+            NewtonRaphsonSolver(
+                inner_solver = UMFPACKFactorization(),
+                tol = 1e-8,
+                jacobian = per_step,
+            ),
+        )
+        @test per_step.assemblies[] == nsteps
+
+        recycled = CountingJacobian(RecycledJacobian())
+        integrator = solve_viscoelastic_creep(
+            NewtonRaphsonSolver(
+                inner_solver = UMFPACKFactorization(),
+                tol = 1e-8,
+                jacobian = recycled,
+            ),
+        )
+        @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+        @test integrator.u ≈ reference.u rtol=1e-8
+        @test recycled.assemblies[] == 1
     end
 
     # `PrestressedMechanicalModel` has its own residual-only entry point, which pulls the stress back
@@ -1194,7 +1244,7 @@ end
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 100,
                 tol = 1e-8,
-                simplified_newton = true,
+                jacobian = FrozenJacobian(),
                 monitor = msimplified,
             ),
         )

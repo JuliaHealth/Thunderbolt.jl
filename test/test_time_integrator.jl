@@ -529,16 +529,6 @@ g_deuflhard(x) = √(1 + 4x) - 1
             ),
         )
     end
-
-    @testset "A multi-level cache reaches the global Newton cache" begin
-        # The forwarding that lets these controllers run under MultiLevelNewtonRaphsonSolver.
-        mlcache = Thunderbolt.MultiLevelNewtonRaphsonSolverCache(
-            StubNewtonCache([0.1, 0.2], (; enforce_monotonic_convergence = true)),
-            nothing,
-        )
-        cache = Thunderbolt.HomotopyPathSolverCache(nothing, mlcache, [0.0], [0.0], [0.0])
-        @test Thunderbolt.should_accept_step(dummy(0.1), cache, controllers[1])
-    end
 end
 
 @testset "PID step size controller" begin

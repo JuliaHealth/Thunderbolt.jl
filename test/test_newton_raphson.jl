@@ -12,6 +12,7 @@ end
 CountingStage(inner) = CountingStage(inner, 0, 0)
 Thunderbolt.getoperator(sf::CountingStage) = Thunderbolt.getoperator(sf.inner)
 Thunderbolt.getfunction(sf::CountingStage) = Thunderbolt.getfunction(sf.inner)
+Thunderbolt.stage_parameters(sf::CountingStage) = Thunderbolt.stage_parameters(sf.inner)
 function Thunderbolt.update_stage_linearization!(
     sf::CountingStage,
     r::AbstractVector,
@@ -103,7 +104,7 @@ end
             inner_solver = UMFPACKFactorization(),
             tol = 1e-6,
             max_iter = 200,
-            simplified_newton = true,
+            jacobian = FrozenJacobian(),
             enforce_monotonic_convergence = false,
         )
         # A frozen Jacobian only reaches a mild load.
@@ -125,5 +126,41 @@ end
         @test !Thunderbolt.nlsolve!(u, stage, cache_limited, 1.0)
         @test last(cache_limited.Θks) == Inf
         @test stage.njacobian == stage.nresidual
+    end
+end
+
+function solve_load_step(jacobian; load)
+    newton = NewtonRaphsonSolver(;
+        inner_solver = UMFPACKFactorization(),
+        tol = 1e-10,
+        max_iter = 50,
+        jacobian,
+    )
+    f, cache = cuboid_cache(newton; load)
+    u = prepare_step!(f, cache)
+    stage = CountingStage(cache.stage_function)
+    converged = Thunderbolt.nlsolve!(u, stage, cache.inner_solver_cache, 1.0)
+    return (; converged, u = copy(u), stage, steps = cache.inner_solver_cache.iter)
+end
+
+@testset "A recycled Jacobian outlives the solve it was assembled in" begin
+    # The load stepping solver solves for the unloaded state at setup, so each load step below
+    # starts with the Jacobian of that solve at hand.
+    @testset "a mild load step needs fewer assemblies" begin
+        fresh = solve_load_step(FreshJacobian(); load = 0.05)
+        recycled = solve_load_step(RecycledJacobian(); load = 0.05)
+        @test recycled.converged
+        @test recycled.u ≈ fresh.u rtol = 1e-6
+        @test recycled.stage.njacobian < fresh.stage.njacobian
+    end
+
+    @testset "a load step it cannot serve is repeated as an ordinary Newton" begin
+        fresh = solve_load_step(FreshJacobian(); load = 1.0)
+        recycled = solve_load_step(RecycledJacobian(); load = 1.0)
+        @test recycled.converged
+        @test recycled.u ≈ fresh.u rtol = 1e-12
+        @test recycled.steps == fresh.steps
+        # The abandoned attempt shows only in the residual evaluations it cost.
+        @test recycled.stage.nresidual > fresh.stage.nresidual
     end
 end

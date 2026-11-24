@@ -350,12 +350,12 @@ end
 """
     evaluate_stage_residual!(sf, residual, z) -> Bool
 
-The residual half of [`update_stage_linearization!`](@ref), for a simplified Newton reusing its
+The residual half of [`update_stage_linearization!`](@ref), for a Newton step which reuses a
 Jacobian. The condensation phase still runs: the residual is a function of the condensed state, and
-that state is what the phase produces. What a simplified step saves is the tangent sweep — and, with
+that state is what the phase produces. What such a step saves is the tangent sweep — and, with
 it, the correctors that only a tangent sweep reads, which is why the phase is elected residual-only
-here. The reused Jacobian is the one iteration 0 assembled; it is not re-formed from correctors, so
-there is nothing on this route for them to feed.
+here. The reused Jacobian is one an earlier iterate assembled; it is not re-formed from correctors,
+so there is nothing on this route for them to feed.
 """
 function evaluate_stage_residual!(
     sf::AbstractStageFunction,

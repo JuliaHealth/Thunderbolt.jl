@@ -92,7 +92,7 @@ end
         return NewtonRaphsonSolver(
             max_iter = simplified ? 200 : 20,
             tol = 1.0e-5,
-            simplified_newton = simplified,
+            jacobian = simplified ? FrozenJacobian() : FreshJacobian(),
             inner_solver = KrylovMGSolver(
                 KrylovJL_GMRES(),
                 PMGPrecon(; pcoarse_solver = counter),

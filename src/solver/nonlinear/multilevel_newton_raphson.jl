@@ -283,18 +283,28 @@ function set_local_solver_tol(local_solver_cache::AbstractVector, tol)
     set_local_solver_tol.(local_solver_cache, tol)
 end
 
+# A problem without a local level carries no local solver cache, and there is nothing to do for it.
+reset_local_solve_status!(::Nothing) = nothing
+set_local_solver_tol(::Nothing, tol) = nothing
+describe_local_solve_failures(::Nothing) = ""
+
 """
-    MultilevelNewtonRaphsonSolver{T}
+    MultiLevelNewtonRaphsonSolver(; newton, local_solver)
 
 Multilevel Newton-Raphson solver [RabSanHsu:1979:mna](@ref) for nonlinear problems of the form `F(u,v) = 0; G(u,v) = 0`.
 
 Like [`NewtonRaphsonSolver`](@ref) it solves an [`AbstractStageFunction`](@ref), so what it needs
-from a problem is that stage's [`update_stage_linearization!`](@ref) and — when the global Newton
-runs with `simplified_newton = true` — [`evaluate_stage_residual!`](@ref).
+from a problem is that stage's [`update_stage_linearization!`](@ref) and
+[`evaluate_stage_residual!`](@ref).
 
-The global Newton's `simplified_newton` and `forcing` settings apply here as they do to the plain
-[`NewtonRaphsonSolver`](@ref). Note what a simplified step does *not* skip: the condensation phase,
-because the residual is a function of the condensed state. What it reuses is the global Jacobian.
+The local level is closed inside the stage: every evaluation of the global residual first solves
+`G(u,v) = 0` for `v` (the condensation phase), so the global level iterates on `F(u,v(u)) = 0`.
+`newton` carries the settings of that iteration, among them its `jacobian` strategy and its
+`forcing`. Note what a step with a reused Jacobian does *not* skip: the condensation phase, because
+the residual is a function of the condensed state. What it skips is the sensitivities of the local
+problems and the assembly of the global Jacobian.
+
+A problem without a local level is solved by the same iteration, see [`NewtonRaphsonSolver`](@ref).
 """
 Base.@kwdef struct MultiLevelNewtonRaphsonSolver <: AbstractNonlinearSolver
     # Both fields are read once, at setup, where they choose which caches to build. Abstractly typed
@@ -304,127 +314,289 @@ Base.@kwdef struct MultiLevelNewtonRaphsonSolver <: AbstractNonlinearSolver
     local_solver::AbstractNonlinearSolver = GenericLocalNonlinearSolver()
 end
 
-# Both parameters stay. The local solver cache is handed down to the element caches and read inside
-# the quadrature point loop, which is the one place in this stack where a dynamic dispatch is not
-# free; the global cache no longer varies with the solver configuration anyway.
-struct MultiLevelNewtonRaphsonSolverCache{gCacheType, lCacheType} <: AbstractNonlinearSolverCache
-    global_solver_cache::gCacheType
-    local_solver_cache::lCacheType
-end
+"""
+    MultiLevelNewtonRaphsonSolverCache
 
-# `Θks` and the Newton parameters live on the global cache this one wraps.
-global_newton_cache(cache::MultiLevelNewtonRaphsonSolverCache) = cache.global_solver_cache
+State of the Newton iteration behind [`MultiLevelNewtonRaphsonSolver`](@ref) and
+[`NewtonRaphsonSolver`](@ref). The latter is the case `local_solver_cache = nothing`: no local level
+has to be told about the progress of the global one.
+"""
+# The operator is deliberately absent: it belongs to the `AbstractStageFunction` being solved, which
+# is what knows which nonlinear problem this is. One owner, so a scheme cannot hand the solver one
+# operator and the cache another.
+mutable struct MultiLevelNewtonRaphsonSolverCache{ResidualType, T, LocalCacheType} <:
+               AbstractNonlinearSolverCache
+    # Cache for the right hand side f(u)
+    residual::ResidualType
+    #
+    const parameters::NewtonRaphsonSolver{T}
+    # LinearSolve's cache is legitimately specialized on its algorithm; nothing above it is. Held
+    # untyped so this cache -- and every stage and scheme cache that holds one -- has the same type
+    # for every linear solver. `_newton_increment_step!` is the function barrier that recovers
+    # specialization for the vector sized work: one dispatch per Newton iteration.
+    linear_solver_cache::Any
+    # Untyped for the same reason, and consulted once per Newton iteration.
+    forcing_cache::Any
+    jacobian_cache::Any
+    # Contraction of the steps of the last solve, each the smaller of the residual ratio
+    # ‖rₖ‖/‖rₖ₋₁‖ and the increment ratio ‖Δuₖ‖/‖Δuₖ₋₁‖
+    Θks::Vector{T} # TODO modularize this
+    #
+    iter::Int
+    # Initial guess of the current solve, kept for a Jacobian strategy which names a fallback
+    backup::Vector{T}
+    # This parameter stays. The local solver cache is handed down to the element caches and read
+    # inside the quadrature point loop, which is the one place in this stack where a dynamic dispatch
+    # is not free.
+    const local_solver_cache::LocalCacheType
+end
 
 function Base.show(io::IO, cache::MultiLevelNewtonRaphsonSolverCache)
     println(io, "MultiLevelNewtonRaphsonSolverCache:")
-    Base.show(io, cache.global_solver_cache)
-    if cache.local_solver_cache isa Tuple
-        for local_solver_cache in cache.local_solver_cache
-            Base.show(io, local_solver_cache)
-        end
-    else
+    Base.show(io, cache.parameters)
+    if cache.local_solver_cache isa Union{Tuple, AbstractVector}
+        foreach(local_solver_cache -> Base.show(io, local_solver_cache), cache.local_solver_cache)
+    elseif cache.local_solver_cache !== nothing
         Base.show(io, cache.local_solver_cache)
     end
 end
 
-function nlsolve!(
+"""
+    setup_solver_cache(sf::AbstractStageFunction, solver::NewtonRaphsonSolver, local_solver_cache = nothing)
+
+Allocate the Newton work buffers for the stage `sf`. `local_solver_cache` is the one the stage's
+operator closes its local problems with, and `nothing` for a stage without a local level.
+
+The residual is sized by the *linear system*, i.e. by [`uncondensed_range`](@ref), not by the stage's
+unknowns. The two coincide unless the function condenses internal variables at quadrature point
+level, in which case the condensed tail lives in the solution vector but has no equation in the
+global system -- and `apply_zero!` would refuse a right hand side longer than the matrix.
+"""
+function setup_solver_cache(
+    sf::AbstractStageFunction,
+    solver::NewtonRaphsonSolver{T},
+    local_solver_cache = nothing,
+) where {T}
+    @unpack inner_solver = solver
+    f = getfunction(sf)
+    J = getJ(getoperator(sf))
+    nlinear = length(uncondensed_range(sf))
+    residual = Vector{T}(undef, nlinear)
+    Δu = Vector{T}(undef, nlinear)
+
+    # Connect both solver caches. `KrylovMGSolver` reaches `init` as a description and has to be built
+    # into a LinearSolve algorithm with its `precs` callable first, and it carries its own iteration
+    # budget.
+    inner_prob = LinearSolve.LinearProblem(J, residual; u0 = Δu)
+    maxiters = _linear_maxiters(inner_solver)
+    init_kw = maxiters === nothing ? (;) : (; maxiters = maxiters)
+    inner_cache = init(
+        inner_prob,
+        _materialize_inner_solver(f, inner_solver);
+        alias = LinearAliasSpecifier(alias_A = true, alias_b = true),
+        init_kw...,
+    )
+    @assert inner_cache.b === residual
+    @assert inner_cache.A === J
+
+    return MultiLevelNewtonRaphsonSolverCache(
+        residual,
+        solver,
+        inner_cache,
+        setup_forcing_cache(solver.forcing, inner_cache, T),
+        setup_jacobian_cache(solver.jacobian),
+        T[],
+        0,
+        T[],
+        local_solver_cache,
+    )
+end
+
+# A Jacobian assembled together with the residual is assembled before it is known whether a step
+# follows, which wastes the one of the converged iterate. That is the cheaper side of the trade only
+# where every step takes a new Jacobian *and* a separate residual evaluation would have to solve the
+# local problems a second time.
+assembles_with_residual(jacobian_cache, local_solver_cache) = false
+assembles_with_residual(::FreshJacobian, local_solver_cache) = local_solver_cache !== nothing
+
+"""
+    _evaluate_stage!(cache, sf, u, with_jacobian) -> Bool
+
+Assemble the residual at `u`, solving the local problems on the way, and eliminate the constraints.
+`with_jacobian` assembles the Jacobian too and notifies the linear solver that its matrix and its
+preconditioner are out of date. `false` if the stage failed.
+"""
+function _evaluate_stage!(cache::MultiLevelNewtonRaphsonSolverCache, sf, u, with_jacobian::Bool)
+    (; residual, linear_solver_cache, local_solver_cache) = cache
+    fill!(residual, 0.0)
+    reset_local_solve_status!(local_solver_cache)
+    stage_ok = if with_jacobian
+        @timeit_debug "update operator" update_stage_linearization!(sf, residual, u)
+    else
+        # The local problems are still solved -- the condensed state is what the residual is a
+        # function of -- only their sensitivities are not, since no tangent is requested.
+        @timeit_debug "update residual" evaluate_stage_residual!(sf, residual, u)
+    end
+    if !stage_ok
+        # `condense_stage!` has already named the worst offender from the folded report. This solver
+        # additionally holds the per-quadrature-point store the fold summarised, so it can list
+        # every failing point -- how many and where, which one argmax cannot say.
+        @debug "Local solve failures of this pass:\n$(describe_local_solve_failures(local_solver_cache))" _group =
+            :nlsolve
+        return false
+    end
+    if with_jacobian
+        @timeit_debug "elimination" eliminate_constraints_from_linearization!(cache, sf)
+        # Both flags: the matrix changed, and so must anything built from it. Setting only `isfresh`
+        # left a `precs` preconditioner built once from the numerically empty Jacobian and never
+        # rebuilt, because Thunderbolt mutates `op.J` in place and LinearSolve raises `precsisfresh`
+        # only on a `setproperty!` of `A`.
+        linear_solver_cache.isfresh = true
+        linear_solver_cache.precsisfresh = true
+        jacobian_assembled!(cache.jacobian_cache, sf)
+    else
+        # Both flags stay down, so the linear solver reuses what it built from the Jacobian at hand.
+        @timeit_debug "elimination" eliminate_constraints_from_residual!(cache, sf)
+    end
+    return true
+end
+
+"""
+    _newton!(u, sf, cache, jacobian_cache, t) -> (converged, reused)
+
+The Newton iteration with the Jacobian strategy `jacobian_cache`. `reused` tells whether any step was
+taken with a Jacobian which was not assembled at its own iterate, i.e. whether a failure may be the
+strategy's rather than the problem's.
+"""
+function _newton!(
     u::AbstractVector,
     sf::AbstractStageFunction,
-    mlcache::MultiLevelNewtonRaphsonSolverCache,
+    cache::MultiLevelNewtonRaphsonSolverCache,
+    jacobian_cache,
     t,
 )
-    cache = mlcache.global_solver_cache
+    (; residual, linear_solver_cache, forcing_cache, local_solver_cache, Θks) = cache
+    (; tol, max_iter, monitor, enforce_monotonic_convergence) = cache.parameters
+    T = eltype(residual)
     f = getfunction(sf)
-    op = getoperator(sf)
-
-    @unpack residual, linear_solver_cache, Θks = cache
-    monitor = cache.parameters.monitor
-    simplified = cache.parameters.simplified_newton
-    cache.iter = -1
-    residualnormprev = 0.0
-    Θ1prev = length(Θks) > 0 ? first(Θks) : 0.0
     resize!(Θks, 0)
-    set_local_solver_tol(mlcache.local_solver_cache, 0.0)
+    set_local_solver_tol(local_solver_cache, 0.0)
+    residualnormprev = zero(T)
+    incrementnormprev = zero(T)
+    reused = false
+    cache.iter = -1
     while true
         cache.iter += 1
-        residual .= 0.0
-        reset_local_solve_status!(mlcache.local_solver_cache)
-        stage_ok = if simplified && cache.iter > 0
-            # Simplified Newton: reuse the Jacobian and preconditioner from iteration 0. The local
-            # problems are still solved -- the condensed state is what the residual is a function of
-            # -- only their sensitivities are not, since no tangent is requested.
-            @timeit_debug "update residual" evaluate_stage_residual!(sf, residual, u)
+        iter = cache.iter
+        # The initial guess always takes a step, so a Jacobian wanted there is assembled together
+        # with the residual. After that the residual alone decides whether another step follows, so
+        # the converged iterate costs no Jacobian assembly and factorization.
+        fresh = if iter == 0
+            needs_new_jacobian(jacobian_cache, sf, iter, T(NaN))
         else
-            @timeit_debug "update operator" update_stage_linearization!(sf, residual, u)
+            assembles_with_residual(jacobian_cache, local_solver_cache)
         end
-        if !stage_ok
-            # `condense_stage!` has already named the worst offender from the folded report. This
-            # solver additionally holds the per-quadrature-point store the fold summarised, so it can
-            # list every failing point -- how many and where, which one argmax cannot say.
-            @debug "Local solve failures of this pass:\n$(describe_local_solve_failures(mlcache.local_solver_cache))" _group =
-                :nlsolve
-            return false
-        end
-        if simplified && cache.iter > 0
-            @timeit_debug "elimination" eliminate_constraints_from_residual!(cache, sf)
-            # Leave isfresh / precsisfresh false → reuse the existing factorization.
-        else
-            @timeit_debug "elimination" eliminate_constraints_from_linearization!(cache, sf)
-            # Both flags: the matrix changed, and so must anything built from it. Setting only
-            # `isfresh` left a `precs` preconditioner built once from the numerically empty Jacobian
-            # and never rebuilt, because Thunderbolt mutates `op.J` in place and LinearSolve raises
-            # `precsisfresh` only on a `setproperty!` of `A`.
-            linear_solver_cache.isfresh = true
-            linear_solver_cache.precsisfresh = true
-        end
+        _evaluate_stage!(cache, sf, u, fresh) || return (false, reused)
 
         residualnorm = residual_norm(cache, sf)
-        set_local_solver_tol(mlcache.local_solver_cache, residualnorm^2)
-        if residualnorm < cache.parameters.tol && cache.iter > 1 # Do at least two iterations to get a sane convergence estimate
+        # Inexact local solves: the local level needs no more accuracy than the global level has.
+        set_local_solver_tol(local_solver_cache, residualnorm^2)
+        if residualnorm < tol && iter > 0
+            push!(Θks, 0.0)
             break
-        elseif cache.iter > cache.parameters.max_iter
+        elseif iter > max_iter
+            push!(Θks, Inf)
             @debug "Reached maximum Newton iterations. Aborting. ||r|| = $residualnorm" _group=:nlsolve
-            return false
-        elseif any(isnan.(residualnorm))
+            return (false, reused)
+        elseif isnan(residualnorm)
+            push!(Θks, Inf)
             @debug "Newton-Raphson diverged. Aborting. ||r|| = $residualnorm" _group=:nlsolve
-            return false
+            return (false, reused)
         end
 
-        _ew_prestep!(cache.forcing_cache, linear_solver_cache, residualnorm, cache.iter)
-        solve_succeeded, _ = _newton_increment_step!(
+        if !fresh && iter > 0
+            Θ = residualnorm / residualnormprev
+            if needs_new_jacobian(jacobian_cache, sf, iter, Θ)
+                _evaluate_stage!(cache, sf, u, true) || return (false, reused)
+                fresh = true
+            end
+        end
+        reused |= !fresh
+
+        update_linear_tolerance!(forcing_cache, linear_solver_cache, residualnorm, iter)
+        solve_succeeded, incrementnorm = _newton_increment_step!(
             u,
             sf,
             cache,
             linear_solver_cache,
             t,
             f,
-            cache.forcing_cache !== nothing,
+            forcing_cache !== nothing,
         )
-        solve_succeeded || return false
+        solve_succeeded || return (false, reused)
 
-        if cache.iter > 0
-            # In this case we might be unablet to estimate the convergence rate, because we are too close to the solution
-            if residualnormprev < cache.parameters.tol && residualnorm < cache.parameters.tol
-                push!(Θks, Θ1prev^2)
+        if iter > 0
+            Θk = min(residualnorm / residualnormprev, incrementnorm / incrementnormprev)
+            if residualnormprev ≈ 0.0 || incrementnormprev ≈ 0.0
+                push!(Θks, 0.0)
+            else
+                push!(Θks, Θk)
+            end
+            # Try to prevent oversolving when we really just wanted to force the solve to happen once.
+            if residualnorm < eps(T) || incrementnorm < eps(T)
                 break
             end
-            Θk = residualnorm/residualnormprev
-            push!(Θks, isnan(Θk) ? 0.0 : Θk)
-            # A simplified Newton converges linearly, so a rate close to one is expected rather than
-            # a symptom -- hence the same opt-out the plain Newton has.
-            if cache.parameters.enforce_monotonic_convergence && Θk ≥ 1.0
+            if enforce_monotonic_convergence && Θk ≥ 1.0
                 @debug "Newton-Raphson diverged. Aborting. ||r|| = $residualnorm" _group=:nlsolve
-                return false
-            end
-
-            # Late out on second iteration
-            if residualnorm < cache.parameters.tol
-                break
+                return (false, reused)
             end
         end
 
-        residualnormprev = residualnorm
+        residualnormprev  = residualnorm
+        incrementnormprev = incrementnorm
     end
     nonlinear_finalize_monitor(cache, t, f, monitor)
-    return true
+    return (true, reused)
+end
+
+"""
+    nlsolve!(z, sf::AbstractStageFunction, cache, t)
+
+Solve the stage `sf` for its unknowns `z`.
+
+`t` is the time, used for monitoring only. Everything the operator needs travels in
+`stage_parameters(sf)`, a [`StageEvaluation`](@ref): the time the step is solved at is its `ctx`,
+the previous solution and reconstructed rates are its `slots`, and its `p` is the parameter bag
+`FerriteOperators` hands the elements through `query_cell_parameters`.
+
+`p` carries the **parameters being optimized**, so that a solve can be differentiated with respect
+to them. Note "being optimized", not "the model's parameters": a material with ten parameters of
+which nine are known from experiment contributes exactly one entry to `p`, so calibrating it is a 1D
+problem rather than a 10D one. The known nine stay in the model struct. Time and history are `ctx`
+and `slots` and never belong here.
+
+A stage with nothing to optimize leaves `p` at `nothing`, which is the common case;
+`RSAFDQ20223DFunction` is the exception, passing the solver-supplied chamber reference volumes.
+
+Which steps are taken with a new Jacobian is the decision of the solver's Jacobian strategy, see
+[`setup_jacobian_cache`](@ref). The stage does not take part in it: it is asked for a residual, or
+for a residual and a Jacobian.
+"""
+function nlsolve!(
+    u::AbstractVector,
+    sf::AbstractStageFunction,
+    cache::MultiLevelNewtonRaphsonSolverCache,
+    t,
+)
+    jacobian_cache = cache.jacobian_cache
+    fallback = fallback_jacobian(jacobian_cache)
+    fallback === nothing || copyto!(resize!(cache.backup, length(u)), u)
+    converged, reused = _newton!(u, sf, cache, jacobian_cache, t)
+    if !converged && reused && fallback !== nothing
+        @debug "Newton-Raphson failed with a reused Jacobian. Repeating the solve with $fallback." _group=:nlsolve
+        rollback_stage!(u, cache.backup, sf)
+        converged, _ = _newton!(u, sf, cache, fallback, t)
+    end
+    solve_finished!(jacobian_cache, converged)
+    return converged
 end
