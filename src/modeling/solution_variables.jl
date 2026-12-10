@@ -330,6 +330,25 @@ rebuilds the descriptor tree.
 """
 solution_indices(f, name) = variable_indices(solution_variable(f, name))
 
+"""
+    solution_indices(f, name, state::Symbol) -> AbstractVector{Int}
+
+Positions of the single state `state` of the model owning the local state variable `name`, one per
+point and in point order. `state` is one of the model's `state_symbols`.
+"""
+function solution_indices(f, name, state::Symbol)
+    v = solution_variable(f, name)
+    v isa LocalStateVariable ||
+        error("$(repr(name)) is a $(nameof(typeof(v))) and carries no model states.")
+    symbols = state_symbols(v.model)
+    c = findfirst(==(state), symbols)
+    c === nothing && error(
+        "The model behind $(repr(name)) has no state $(repr(state)). Available: " *
+        "$(join(repr.(symbols), ", ")).",
+    )
+    return _contiguous_if_possible([state_range(v.points, k)[c] for k = 1:npoints(v.points)])
+end
+
 # ---------------------------------------------------------------------------------------------------
 # Reading and writing
 # ---------------------------------------------------------------------------------------------------

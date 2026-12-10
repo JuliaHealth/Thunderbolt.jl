@@ -163,16 +163,46 @@ function transfer!(
 end
 
 
-#### Parameter <-> Solution
-# TODO generalize these below into something like
-# struct ParameterSyncronizer <: AbstractTransferOperator
-#     parameter_buffer
-#     index_range_global
-#     method
-# end
-# struct IdentityTransferOpeator <: AbstractTransferOperator end
-# syncronize_parameters!(integ, f, syncer::SimpleParameterSyncronizer) = transfer!(parameter_buffer.data, syncer.method, @view f.uparent[index_range_global])
-# transfer!(y, syncer::IdentityTransferOpeator, x) = y .= x
+"""
+    ParameterSynchronizer(parameter_buffer, solution_indices, operator)
+
+Synchronizer for a child of a `GenericSplitFunction`. Before the child advances,
+`transfer!(parameter_buffer, operator, view(u, solution_indices))` is called, where `u` is the
+solution vector of the split the child belongs to.
+"""
+struct ParameterSynchronizer{B, I, OP}
+    parameter_buffer::B
+    solution_indices::I
+    operator::OP
+end
+
+function _synchronize_parameters!(u, sync::ParameterSynchronizer)
+    transfer!(sync.parameter_buffer, sync.operator, view(u, sync.solution_indices))
+    return nothing
+end
+
+# One method per parent type, because OS.jl's fallbacks are specific in the parent only.
+OS.forward_sync_external!(
+    parent::OS.OperatorSplittingIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::ParameterSynchronizer,
+) = _synchronize_parameters!(parent.u, sync)
+OS.forward_sync_external!(
+    parent::OS.SplitSubIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::ParameterSynchronizer,
+) = _synchronize_parameters!(parent.u, sync)
+OS.backward_sync_external!(
+    parent::OS.OperatorSplittingIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::ParameterSynchronizer,
+) = nothing
+OS.backward_sync_external!(
+    parent::OS.SplitSubIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::ParameterSynchronizer,
+) = nothing
+
 """
     Utility function to synchronize the volume in a split [`RSAFDQ2022Function`](@ref)
 """

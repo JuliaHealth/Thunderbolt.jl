@@ -41,8 +41,10 @@ finalize!
 ## Transfer Operators
 
 ```@docs
-Thunderbolt.NodalIntergridInterpolation
+NodalIntergridInterpolation
+FiberStretchTransfer
 Thunderbolt.transfer!
+ParameterSynchronizer
 ```
 
 ## Postprocessing

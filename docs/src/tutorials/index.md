@@ -100,3 +100,15 @@ In this tutorial you will learn how to:
 #### [EP Tutorial 06: Including Pacemakers](@ref ep-tutorial_pacemaker) (TODO)
 In this tutorial you will learn how to:
 * Handling Heterogeneous Tissues
+
+---
+### Cardiac Electromechanics
+
+This section explains how electrophysiology and mechanics simulations can be coupled.
+
+---
+#### [Electromechanics Tutorial 01: A Contracting Bar](@ref em-tutorial_simple-electromechanics)
+In this tutorial you will learn how to:
+* couple two problems living on different meshes
+* exchange solution fields and coefficient data between subproblems
+* nest operator splitting solvers and use different time step lengths per subproblem

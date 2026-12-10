@@ -70,6 +70,35 @@ using JET: @test_opt, @test_call
         @test_opt evaluate_coefficient(coeff_cache, cell_cache, qp1, 0.0)
     end
 
+    @testset "DofFieldCoefficient" begin
+        dfc = DofFieldCoefficient(dh)
+        @test dfc.values == zeros(ndofs(dh))
+        apply_analytical!(dfc.values, dh, :u, x -> 2x[1] + 1)
+        coeff_cache = setup_test_cache(dfc)
+        Ferrite.reinit!(cell_cache, 1)
+        @test evaluate_coefficient(coeff_cache, cell_cache, qp1, 0.0) ≈ 0.0
+        @test evaluate_coefficient(coeff_cache, cell_cache, qp2, 1.0) ≈ 0.1
+        Ferrite.reinit!(cell_cache, 2)
+        @test evaluate_coefficient(coeff_cache, cell_cache, qp1, 0.0) ≈ 2.0
+        @test evaluate_coefficient(coeff_cache, cell_cache, qp2, 1.0) ≈ 2.1
+
+        # The cache reads the coefficient's values, so an update needs no new cache.
+        dfc.values .= 3.0
+        @test evaluate_coefficient(coeff_cache, cell_cache, qp2, 0.0) ≈ 3.0
+
+        @test_opt evaluate_coefficient(coeff_cache, cell_cache, qp1, 0.0)
+
+        mesh = generate_mesh(Quadrilateral, (2, 2))
+        dfcm = DofFieldCoefficient(mesh, :Ca => LagrangeCollection{1}())
+        @test Ferrite.getfieldnames(dfcm.dh) == [:Ca]
+        @test length(dfcm.values) == getnnodes(mesh)
+    end
+
+    @testset "Constant coefficient at dof locations" begin
+        @test Thunderbolt.evaluate_coefficient_at_dof_locations(ConstantCoefficient(2.0), dh, :u) ==
+              fill(2.0, ndofs(dh))
+    end
+
     @testset "Cartesian Coordinate System" begin
         ccsc = CartesianCoordinateSystem(grid)
         coeff_cache = setup_test_cache(ccsc)

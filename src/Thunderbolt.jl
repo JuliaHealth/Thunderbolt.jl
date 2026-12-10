@@ -252,8 +252,13 @@ export
     FieldCoefficient,
     SpectralTensorCoefficient,
     SpatiallyHomogeneousDataField,
+    DofFieldCoefficient,
     setup_coefficient_cache,
     evaluate_coefficient,
+    # Transfer between meshes and between solution and parameters
+    NodalIntergridInterpolation,
+    FiberStretchTransfer,
+    ParameterSynchronizer,
     # Collections
     LagrangeCollection,
     DiscontinuousLagrangeCollection,

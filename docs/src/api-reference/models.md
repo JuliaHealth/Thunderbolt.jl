@@ -12,6 +12,7 @@ FieldCoefficient
 AnalyticalCoefficient
 SpectralTensorCoefficient
 SpatiallyHomogeneousDataField
+DofFieldCoefficient
 setup_coefficient_cache
 evaluate_coefficient
 ElastodynamicsModel
@@ -158,6 +159,7 @@ AnalyticalTransmembraneStimulationProtocol
 ```@docs
 Thunderbolt.ParametrizedFHNModel
 Thunderbolt.ParametrizedPCG2019Model
+Thunderbolt.ParametrizedStretchActivatedAlievPanfilovModel
 ```
 
 

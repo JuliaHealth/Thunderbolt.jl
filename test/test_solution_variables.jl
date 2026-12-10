@@ -110,6 +110,23 @@ end
         end
     end
 
+    @testset "Single state of a local state variable" begin
+        ion = T.ParametrizedPCG2019Model{Float64}()
+        mesh, form = ep_form(; ion)
+        u = create_initial_condition(form)
+        expected = T.default_initial_state(ion)
+        f = solution_indices(form, :s, :f)
+        @test length(f) == ndofs(form.functions[1].dh)
+        @test all(≈(expected[4]), u[f])
+        # One entry per point, in point order -- which is the dof order of the potential.
+        @test solution_indices(form, :s, :φₘ) == solution_indices(form, :φₘ)
+        @test_throws ErrorException solution_indices(form, :s, :nope)
+        @test_throws ErrorException solution_indices(form, :φₘ, :f)
+
+        outer = GenericSplitFunction((T.NullFunction(3), form), (1:3, 4:(3+solution_size(form))))
+        @test solution_indices(outer, :s, :f) == f .+ 3
+    end
+
     @testset "Layout agrees with the solver cache" begin
         # The descriptor derives the state layout independently of `setup_solver_cache`; if the two ever
         # disagree, a solution vector written by name would be read back scrambled by the solver.
