@@ -1530,6 +1530,10 @@ end
 # `t` and `Δt` are passed in rather than read from `state_cache`. The time discretization is supplied
 # per call, in the `StageEvaluation` the scheme hands the operator, so the local problem must not
 # depend on time data baked into the cache at setup.
+#
+# `linearize = Val(true)` returns the factorized local Jacobian at the converged state next to the
+# state -- it is what the corrector solves consume, see `_sarcomere_corrector` -- and `nothing` in its
+# place if the solve failed. `Val(false)` forms none.
 function solve_internal_timestep(
     material_model::ActiveStressModel,
     state_cache::GenericFirstOrderCondensationMaterialStateCache,
@@ -1542,6 +1546,7 @@ function solve_internal_timestep(
     Ca,
     t,
     Δt,
+    linearize::Val,
 )
     #     dsdt = sarcomere_rhs(s,λ,t)
     # <=> (sₜ₁ - sₜ₀) / Δt = sarcomere_rhs(sₜ₁,λₜ₁,t1)
@@ -1551,103 +1556,28 @@ function solve_internal_timestep(
     contraction_model = material_model.contraction_model
 
     # `sarcomere_rhs!` writes every entry of its output, so the rate is formed in `R` itself. A
-    # temporary here is a fresh `Vector{Dual}` on every chunk evaluation of the Jacobian below.
-    function local_residual!(R, Q, λ, dλdt)
+    # temporary here is a fresh `Vector{Dual}` on every chunk evaluation of the Jacobian.
+    function local_residual!(R, Q)
         sarcomere_rhs!(R, Q, λ, dλdt, Ca, t, contraction_model)
         @.. R = (Q - Qprev) / Δt - R
         return nothing
     end
 
-    function local_residual_jac_wrap!(R, Q)
-        return local_residual!(R, Q, λ, dλdt)
-    end
+    admissible(Q) = internal_state_in_bounds(contraction_model, Q)
 
     lcache = state_cache.local_solver_cache
     cid = cellid(geometry_cache)
-    R = lcache.residual
-    J = lcache.J
-    # The dual work buffers come from the cache rather than being rebuilt here: `ForwardDiff.jacobian!`
-    # allocates a fresh config per call otherwise, which is the bulk of what a local solve allocates.
-    # See `LocalSolveADTag` for why the tag is a named one and what that costs.
-    jcfg = lcache.jacobian_config
-    # Inexact Newton: the outer solve writes the square of its own residual norm into `outer_tol`, so
-    # the local problems are solved loosely while the global iterate is far from the solution and at
-    # full accuracy once it is close. `params.tol` is the floor -- the local residual is an absolute
-    # quantity on a scale unrelated to the global one, so demanding more than `params.tol` is neither
-    # useful nor reachable within `max_iters`. `outer_tol = 0` means "no relaxation".
-    rtol = max(lcache.params.tol, lcache.outer_tol[1])
-    # Passes taken, kept outside the loop because the records after it report on the same solve.
-    iters = 0
-    for newton_iter = 1:lcache.params.max_iters
-        iters = newton_iter
-        ForwardDiff.jacobian!(J, local_residual_jac_wrap!, R, Q, jcfg)
-        local_residual!(R, Q, λ, dλdt)
-        residualnorm = norm(R)
-        # A singular local Jacobian must be reported as a failure rather than escape as an exception
-        # -- `J \ R` would throw -- so that the step is rejected and an adaptive integrator can retry
-        # it at a shorter `dt`.
-        #
-        # `lu!` consumes `J`, which is what the next iteration's `jacobian!` refills anyway. After the
-        # loop the factorization -- not the matrix -- is what the corrector solves want, so it is the
-        # factorization that gets returned; see `_sarcomere_corrector`.
-        Jfac = lu!(J; check = false)
-        if !issuccess(Jfac)
-            record_local_solve!(
-                lcache,
-                cid,
-                qp.i,
-                SciMLBase.ReturnCode.InternalLinearSolveFailed,
-                residualnorm,
-                iters,
-            )
-            @debug "Local Newton hit a singular Jacobian at cell $cid qp $(qp.i). ||r|| = $residualnorm" _group =
-                :nlsolve
-            return Q, Jfac
-        end
-        # `R` holds the increment after this, and is refilled by the next residual evaluation.
-        ldiv!(Jfac, R)
-        Q .-= R
-        if residualnorm < rtol
-            break
-        elseif newton_iter == lcache.params.max_iters
-            record_local_solve!(
-                lcache,
-                cid,
-                qp.i,
-                SciMLBase.ReturnCode.MaxIters,
-                residualnorm,
-                iters,
-            )
-            @debug "Local Newton hit max iterations at cell $cid qp $(qp.i). ||r|| = $residualnorm (rtol = $rtol)" _group =
-                :nlsolve
-            return Q, Jfac
-        elseif isnan(residualnorm)
-            record_local_solve!(
-                lcache,
-                cid,
-                qp.i,
-                SciMLBase.ReturnCode.ConvergenceFailure,
-                residualnorm,
-                iters,
-            )
-            @debug "Local Newton diverged at cell $cid qp $(qp.i). ||r|| = $residualnorm" _group =
-                :nlsolve
-            return Q, Jfac
-        end
-    end
-    ForwardDiff.jacobian!(J, local_residual_jac_wrap!, R, Q, jcfg)
-    residualnorm = norm(R)
-    Jfac = lu!(J; check = false)
-    # A converged but inadmissible state is still a failure: the usual cause is a step too long for
-    # the internal variable's own dynamics, so it is reported as one an adaptive integrator could
-    # act on by shortening `dt`.
-    if !internal_state_in_bounds(contraction_model, Q)
-        record_local_solve!(lcache, cid, qp.i, SciMLBase.ReturnCode.Infeasible, residualnorm, iters)
-        @debug "Local Newton converged to an inadmissible state at cell $cid qp $(qp.i). ||r|| = $residualnorm" _group =
-            :nlsolve
-        return Q, Jfac
-    end
-    record_local_solve!(lcache, cid, qp.i, SciMLBase.ReturnCode.Success, residualnorm, iters)
+    retcode, residualnorm, iters, jacobians, Jfac = local_newton!(
+        local_residual!,
+        admissible,
+        Q,
+        lcache,
+        lcache.jacobian_cache,
+        cid,
+        qp.i,
+        linearize,
+    )
+    record_local_solve!(lcache, cid, qp.i, retcode, residualnorm, iters, jacobians)
     return Q, Jfac
 end
 
@@ -1659,15 +1589,16 @@ end
 end
 
 """
-    _solve_local_sarcomere(model, state_cache, geometry_cache, qp, time, λ, dλdt, Qflat, Qknownflat, Δt)
+    _solve_local_sarcomere(model, state_cache, geometry_cache, qp, time, λ, dλdt, Qflat, Qknownflat, Δt, linearize)
 
 Newton solve of the sarcomere's local problem, shared by the rate-free and rate-coupled entry points.
 
 The stretch and its rate are computed by the *caller*, because the two paths need different
 derivatives of `λ`: the rate-free one only its gradient, the rate-coupled one also its Hessian.
 
-Returns the converged state, the *factorized* local Jacobian at that state -- which is what the
-corrector solves consume, see [`_sarcomere_corrector`](@ref) -- and the calcium concentration.
+Returns the converged state, with `linearize = Val(true)` the *factorized* local Jacobian at that
+state -- which is what the corrector solves consume, see [`_sarcomere_corrector`](@ref), and
+`nothing` if the solve failed -- and the calcium concentration.
 """
 function _solve_local_sarcomere(
     material_model::ActiveStressModel,
@@ -1680,6 +1611,7 @@ function _solve_local_sarcomere(
     Qflat,
     Qknownflat,
     Δt,
+    linearize::Val,
 )
     Ca = evaluate_coefficient(state_cache.model_cache.calcium_cache, geometry_cache, qp, time)
     Q, Jfac = solve_internal_timestep(
@@ -1694,6 +1626,7 @@ function _solve_local_sarcomere(
         Ca,
         time,
         Δt,
+        linearize,
     )
     return Q, Jfac, Ca
 end
@@ -1714,13 +1647,6 @@ end
     return Jfac \ ∂fₗ∂x
 end
 
-# Whether the local solve at *this* quadrature point succeeded. The sensitivity solves below it
-# operate on the Jacobian factorization it left behind, so they must not run on a point that failed.
-@inline _local_solve_ok(state_cache, geometry_cache, qp) =
-    !_local_solve_failed(
-        local_solve_report(state_cache.local_solver_cache, cellid(geometry_cache), qp.i),
-    )
-
 """
     solve_local_state!(F, [Ḟ,] coefficients, model, state_cache, geometry_cache, qp, time, Qflat, Qknownflat, Δt)
 
@@ -1732,8 +1658,12 @@ and reaches the local problem's inputs through the *same* derivative call rather
 one that would produce them. That is not fastidiousness: `λ` taken as the value component of
 `Tensors.gradient` differs in the last bits from `λ` obtained by evaluating the stretch directly
 (measured: ~25% of random deformation gradients), and the state written here has to match the
-weighted route's bit for bit. What this route sheds is the corrector solves and their contractions,
-which is where the work actually is; the stretch derivatives are scalar and cheap.
+weighted route's bit for bit. What this route sheds is the Jacobian of the converged state, the
+corrector solves and their contractions, which is where the work actually is; the stretch derivatives
+are scalar and cheap.
+
+With a [`RecycledLocalJacobian`](@ref) the two routes agree bit for bit only from the same stored
+Jacobian, which the weighted route replaces.
 """
 function solve_local_state!(
     F::Tensor{2, dim},
@@ -1761,6 +1691,7 @@ function solve_local_state!(
         Qflat,
         Qknownflat,
         Δt,
+        Val(false),
     )
     return nothing
 end
@@ -1797,6 +1728,7 @@ function solve_local_state!(
         Qflat,
         Qknownflat,
         Δt,
+        Val(false),
     )
     return nothing
 end
@@ -1829,10 +1761,10 @@ function solve_local_constraint(
         Qflat,
         Qknownflat,
         Δt,
+        Val(true),
     )
     # Abort if local solve failed
-    _local_solve_ok(state_cache, geometry_cache, qp) ||
-        return Qflat, zero(Tensor{4, dim, Float64, 4^dim})
+    Jfac === nothing && return Qflat, zero(Tensor{4, dim, Float64, 4^dim})
 
     # Reached outside the closures so they capture the leaf models rather than all of
     # `material_model` -- see the closure-specialization note in CLAUDE.md.
@@ -1914,8 +1846,9 @@ function solve_local_constraint(
         Qflat,
         Qknownflat,
         Δt,
+        Val(true),
     )
-    _local_solve_ok(state_cache, geometry_cache, qp) || return Qflat, Z, Z
+    Jfac === nothing && return Qflat, Z, Z
 
     contraction_model   = material_model.contraction_model
     active_stress_model = material_model.active_stress_model

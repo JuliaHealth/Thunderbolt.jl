@@ -20,6 +20,10 @@ function OS._reset_child_failure!(child::ThunderboltTimeIntegrator)
     return nothing
 end
 
+# The solver which integrates a subproblem in place of `alg`. A subproblem starts from the state of
+# its parent, so a solver which would prepare an initial state of its own gives that up here.
+subproblem_solver(alg::AbstractSolver) = alg
+
 function OS._build_child(
     prob::OS.OperatorSplittingProblem,
     alg::AbstractSolver,
@@ -39,6 +43,7 @@ function OS._build_child(
 ) where {S, T, P, F}
 
     (; tspan) = prob
+    alg = subproblem_solver(alg)
 
     # This node's own settings live in `config.values`; everything else the caller passed
     # to `init` travels to the leaves untouched via `inner_values`.
@@ -222,6 +227,7 @@ function OS._build_child(
         tType(t0),
     )
     OrdinaryDiffEqCore.initialize_callbacks!(integrator)
+    DiffEqBase.initialize!(integrator, integrator.cache)
 
     if _tstops !== nothing
         tstops = _tstops(parameter_values(integrator), prob.tspan)

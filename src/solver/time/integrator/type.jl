@@ -24,9 +24,10 @@ Base.@kwdef mutable struct IntegratorOptions{
     VT,
 }
     force_dtmin::Bool = false
-    # Error tolerances of the step size control, in the SciML sense: a step is accepted when the
-    # scheme's local error estimate satisfies `‖e‖ ≤ abstol + reltol·‖u‖` componentwise. Unused by the
-    # non-adaptive schemes.
+    # Error tolerances in the SciML sense. The step size control accepts a step when the scheme's
+    # local error estimate satisfies `‖e‖ ≤ abstol + reltol·‖u‖` componentwise, and the Newton
+    # iteration of an implicit scheme measures its increments against the same two
+    # (`WeightedRMSNorm`).
     reltol::tType = 1.0e-3
     abstol::tType = 1.0e-6
     dtmin::tType = eps(tType)

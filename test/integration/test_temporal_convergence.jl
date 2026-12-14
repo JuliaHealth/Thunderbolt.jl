@@ -59,12 +59,13 @@ end
             BackwardEulerSolver(
                 inner_solver = NewtonRaphsonSolver(
                     max_iter = 20,
-                    tol = 1e-10,
                     inner_solver = UMFPACKFactorization(),
                 ),
             ),
             dt = Δt,
             verbose = false,
+            abstol = 1e-10,
+            reltol = 1e-10,
         )
         solve!(integrator)
         @test integrator.sol.retcode == SciMLBase.ReturnCode.Success

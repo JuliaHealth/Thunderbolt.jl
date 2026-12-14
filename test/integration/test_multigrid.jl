@@ -32,7 +32,7 @@ end
 The activated cuboid of `test_solid_mechanics.jl`, at quadratic interpolation so that polynomial
 multigrid has a hierarchy to coarsen, and solved with whichever global Newton is handed in.
 """
-function solve_condensed_cuboid_p2(newton, Δt, tend)
+function solve_condensed_cuboid_p2(newton, Δt, tend; tol)
     mesh = generate_mesh(Hexahedron, (2, 2, 1), Vec((0.0, 0.0, 0.0)), Vec((1.0, 1.0, 0.2)))
     microstructure = OrthotropicMicrostructureModel(
         ConstantCoefficient(Vec((1.0, 0.0, 0.0))),
@@ -68,7 +68,7 @@ function solve_condensed_cuboid_p2(newton, Δt, tend)
     timestepper = BackwardEulerSolver(
         inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(newton = newton),
     )
-    integrator = init(problem, timestepper, dt = Δt, verbose = false)
+    integrator = init(problem, timestepper, dt = Δt, verbose = false, abstol = tol, reltol = tol)
     solve!(integrator)
     return integrator
 end
@@ -80,18 +80,19 @@ end
     nsteps = round(Int, tend / Δt)
 
     reference = solve_condensed_cuboid_p2(
-        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 20, tol = 1.0e-8),
+        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 20),
         Δt,
-        tend,
+        tend;
+        tol = 1.0e-8,
     )
     @test reference.sol.retcode == SciMLBase.ReturnCode.Success
 
     # An iterative linear solver caps the attainable Newton residual, hence the looser tolerance
-    # here and the looser comparison below.
+    # `mgtol` and the looser comparison below.
+    mgtol = 1.0e-5
     function mg_newton(counter; simplified = false)
         return NewtonRaphsonSolver(
             max_iter = simplified ? 200 : 20,
-            tol = 1.0e-5,
             jacobian = simplified ? FrozenJacobian() : FreshJacobian(),
             inner_solver = KrylovMGSolver(
                 KrylovJL_GMRES(),
@@ -103,7 +104,7 @@ end
 
     counter =
         CountingCoarseSolverBuilder(CachedLinearSolveCoarseSolverBuilder(UMFPACKFactorization()))
-    integrator = solve_condensed_cuboid_p2(mg_newton(counter), Δt, tend)
+    integrator = solve_condensed_cuboid_p2(mg_newton(counter), Δt, tend; tol = mgtol)
     # Unpreconditioned GMRES does not converge on this problem, so reaching the reference solution
     # at all is what says the preconditioner is applied -- and it is rebuilt for every Jacobian.
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
@@ -114,8 +115,12 @@ end
     # the whole step and must not be rebuilt: one build per full linearization, not per iteration.
     simplified_counter =
         CountingCoarseSolverBuilder(CachedLinearSolveCoarseSolverBuilder(UMFPACKFactorization()))
-    simplified =
-        solve_condensed_cuboid_p2(mg_newton(simplified_counter; simplified = true), Δt, tend)
+    simplified = solve_condensed_cuboid_p2(
+        mg_newton(simplified_counter; simplified = true),
+        Δt,
+        tend;
+        tol = mgtol,
+    )
     @test simplified.sol.retcode == SciMLBase.ReturnCode.Success
     @test simplified.u≈reference.u rtol=1.0e-4
     @test simplified_counter.builds[] == nsteps

@@ -190,6 +190,7 @@ function OrdinaryDiffEqCore.perform_step!(
     integ::ThunderboltTimeIntegrator,
     cache::AbstractTimeSolverCache,
 )
+    set_error_norm!(cache, WeightedRMSNorm(integ.opts.abstol, integ.opts.reltol))
     if !perform_step!(integ.f, cache, integ.t, integ.dt)
         integ.force_stepfail = true
     end

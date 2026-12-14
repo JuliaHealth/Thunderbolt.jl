@@ -162,8 +162,6 @@ Thunderbolt.jacobian_assembled!(c::CountingJacobian, sf) =
 Thunderbolt.solve_finished!(c::CountingJacobian, converged::Bool) =
     Thunderbolt.solve_finished!(c.inner, converged)
 Thunderbolt.fallback_jacobian(c::CountingJacobian) = Thunderbolt.fallback_jacobian(c.inner)
-Thunderbolt.assembles_with_residual(c::CountingJacobian, local_solver_cache) =
-    Thunderbolt.assembles_with_residual(c.inner, local_solver_cache)
 
 struct TestCalciumHatField end
 Thunderbolt.setup_coefficient_cache(coeff::TestCalciumHatField, ::QuadratureRule, ::SubDofHandler) =
@@ -233,6 +231,8 @@ function solve_contractile_cuboid(mesh, model, timestepper)
         dt = Δt,
         verbose = true,
         adaptive = !(timestepper isa BackwardEulerSolver),
+        abstol = 1e-10,
+        reltol = 1e-10,
     )
     u₀ = copy(integrator.u)
     solve!(integrator)
@@ -275,10 +275,18 @@ function test_solve_contractile_ideal_lv(
 
     # Create sparse matrix and residual vector
     timestepper = HomotopyPathSolver(
-        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10, tol = 1e-10),
+        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
     )
-    integrator =
-        init(problem, timestepper, dt = Δt, verbose = true, adaptive = adaptive, maxiters = 50)
+    integrator = init(
+        problem,
+        timestepper,
+        dt = Δt,
+        verbose = true,
+        adaptive = adaptive,
+        maxiters = 50,
+        abstol = 1e-10,
+        reltol = 1e-10,
+    )
     u₀ = copy(integrator.u)
     solve!(integrator)
     @test integrator.sol.retcode == DiffEqBase.ReturnCode.Success
@@ -298,7 +306,7 @@ end
         ConstantCoefficient(Vec((0.0, 0.0, 1.0))),
     )
 
-    newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10, tol = 1e-10)
+    newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10)
 
     facemodels = (
         NormalSpringBC(0.0, "right"),
@@ -385,10 +393,15 @@ end
             Ferrite.Vec{3}((1.0, 1.0, 0.2)),
         )
         addcellset!(grid, "myocardium", x->true)
-        addcellset!(grid, "inner", x->x[3] ≤ 0.1)
-        addcellset!(grid, "outer", x->x[3] ≥ 0.1)
-        addcellset!(grid, "front", x->x[1] ≤ 0.1)
-        addcellset!(grid, "back", x->x[1] ≥ 0.1)
+        # The complement rather than `≥ 0.1`: the node coordinates are `0.1` up to rounding only, and
+        # a cell which neither comparison claims is assembled by no subdomain.
+        cells = OrderedSet(1:getncells(grid))
+        addcellset!(grid, "inner", x->x[3] ≤ 0.1 + 1e-8)
+        addcellset!(grid, "outer", setdiff(cells, getcellset(grid, "inner")))
+        addcellset!(grid, "front", x->x[1] ≤ 0.1 + 1e-8)
+        addcellset!(grid, "back", setdiff(cells, getcellset(grid, "front")))
+        @test length(getcellset(grid, "inner")) == length(getcellset(grid, "outer")) == 100
+        @test length(getcellset(grid, "front")) == 20
         mesh = to_mesh(grid)
 
         timestepper = BackwardEulerSolver(;
@@ -795,11 +808,13 @@ end
     @test solution_size(quasistaticform) == 3 * 8 + 1 * 6 # Symmetric Tensor has 6 components
     problem = QuasiStaticProblem(quasistaticform, tspan)
 
-    # Create sparse matrix and residual vector
-    timestepper = BackwardEulerSolver(; inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(;
-    # global_newton=NewtonRaphsonSolver(),
-    # local_newton=NewtonRaphsonSolver(),
-    ))
+    # The residual of a linear problem vanishes after one Newton step, which the residual test sees.
+    # The increment test takes a second step to find that the first one was enough.
+    timestepper = BackwardEulerSolver(;
+        inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(;
+            newton = NewtonRaphsonSolver(; convergence = ResidualTolerance(1e-4)),
+        ),
+    )
     integrator = init(problem, timestepper, dt = Δt, verbose = true)
     # This setup is essentially a creep test in x direction, so we check for the invariants in there
     for (uprev, tprev, u, t) in intervals(integrator)
@@ -807,7 +822,7 @@ end
         @test uprev[3*8+1] ≤ u[3*8+1]
     end
     # Linear problem => check that Newton converges in 1 step.
-    @test length(integrator.cache.stage.nlsolver.Θks) == 1
+    @test length(Thunderbolt.contraction_rates(integrator.cache.stage.nlsolver)) == 1
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
     @test integrator.u[3*8+1] ≈ 0.05 atol=1e-5
     @test integrator.u[(3*8+2):end] ≈ zeros(5) atol=1e-5
@@ -832,14 +847,10 @@ end
     problem = QuasiStaticProblem(quasistaticform, (0.0, 0.3))
     timestepper = BackwardEulerSolver(
         inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
-            newton = NewtonRaphsonSolver(
-                inner_solver = UMFPACKFactorization(),
-                max_iter = 10,
-                tol = 1e-8,
-            ),
+            newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
         ),
     )
-    integrator = init(problem, timestepper, dt = 0.1, verbose = false)
+    integrator = init(problem, timestepper, dt = 0.1, verbose = false, abstol = 1e-8, reltol = 1e-8)
     solve!(integrator)
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
 
@@ -894,17 +905,13 @@ end
     Thunderbolt.default_initial_condition!(problem.u0, problem.f)
     timestepper = BackwardEulerSolver(
         inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
-            newton = NewtonRaphsonSolver(
-                inner_solver = UMFPACKFactorization(),
-                max_iter = 10,
-                tol = 1e-8,
-            ),
+            newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
         ),
     )
     # Δt well below the ≈5 where RDQ20's Markov occupancies leave their bounds (see
     # `internal_state_in_bounds`), so this stays a tangent test rather than drifting into an
     # infeasibility test after an unrelated tweak.
-    integrator = init(problem, timestepper, dt = 2.5, verbose = false)
+    integrator = init(problem, timestepper, dt = 2.5, verbose = false, abstol = 1e-8, reltol = 1e-8)
     solve!(integrator)
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
 end
@@ -948,14 +955,11 @@ end
     Thunderbolt.default_initial_condition!(problem.u0, problem.f)
     timestepper = BackwardEulerSolver(
         inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
-            newton = NewtonRaphsonSolver(
-                inner_solver = UMFPACKFactorization(),
-                max_iter = 10,
-                tol = 1e-8,
-            ),
+            newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
         ),
     )
-    integrator = init(problem, timestepper, dt = 20.0, verbose = false)
+    integrator =
+        init(problem, timestepper, dt = 20.0, verbose = false, abstol = 1e-8, reltol = 1e-8)
     # The solver warns that it cannot adapt its way out of this, which is expected here.
     with_logger(NullLogger()) do
         solve!(integrator)
@@ -982,12 +986,14 @@ end
     )
     integrator = init(
         QuasiStaticProblem(f, (0.0, 1.0)),
-        # A tolerance the Newton cannot reach, so every attempt fails.
         HomotopyPathSolver(
-            NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 1, tol = 1e-30),
+            NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 1),
         ),
         dt = 0.2,
         verbose = false,
+        # Tolerances the Newton cannot reach, so every attempt fails.
+        abstol = 1e-30,
+        reltol = 1e-30,
     )
     dt₀ = integrator.dt
     with_logger(NullLogger()) do
@@ -1049,7 +1055,7 @@ function solve_condensed_cuboid(
             local_solver = local_solver,
         ),
     )
-    integrator = init(problem, timestepper, dt = Δt, verbose = false)
+    integrator = init(problem, timestepper, dt = Δt, verbose = false, abstol = 1e-8, reltol = 1e-8)
     solve!(integrator)
     return integrator
 end
@@ -1070,7 +1076,7 @@ function solve_viscoelastic_creep(newton)
     timestepper = BackwardEulerSolver(
         inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(newton = newton),
     )
-    integrator = init(problem, timestepper, dt = 0.1, verbose = false)
+    integrator = init(problem, timestepper, dt = 0.1, verbose = false, abstol = 1e-8, reltol = 1e-8)
     solve!(integrator)
     return integrator
 end
@@ -1103,7 +1109,14 @@ function solve_prestressed_sheet(newton)
         mesh,
     )
     problem = QuasiStaticProblem(quasistaticform, (0.0, 1.0))
-    integrator = init(problem, HomotopyPathSolver(newton), dt = 1.0, verbose = false)
+    integrator = init(
+        problem,
+        HomotopyPathSolver(newton),
+        dt = 1.0,
+        verbose = false,
+        abstol = 1e-8,
+        reltol = 1e-8,
+    )
     solve!(integrator)
     return integrator
 end
@@ -1115,7 +1128,7 @@ end
     # The residual-only assembly path they lean on is not a subset of the linearization -- it re-solves
     # the local problems and it reaches the materials through `stress_function` rather than
     # `stress_and_tangent`.
-    direct = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 20, tol = 1e-8)
+    direct = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 20)
 
     # Both sarcomere variants, because the rate-coupled and the rate-free local problem reach the
     # residual through different entry points.
@@ -1138,7 +1151,6 @@ end
             NewtonRaphsonSolver(
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 20,
-                tol = 1e-8,
                 enforce_monotonic_convergence = false,
             ),
             Δt,
@@ -1153,7 +1165,6 @@ end
             NewtonRaphsonSolver(
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 200,
-                tol = 1e-8,
                 jacobian = FrozenJacobian(),
                 enforce_monotonic_convergence = false,
             ),
@@ -1171,18 +1182,12 @@ end
         @test reference.sol.retcode == SciMLBase.ReturnCode.Success
 
         for newton in (
+            NewtonRaphsonSolver(enforce_monotonic_convergence = false, jacobian = FrozenJacobian()),
             NewtonRaphsonSolver(
-                tol = 1e-8,
-                enforce_monotonic_convergence = false,
-                jacobian = FrozenJacobian(),
-            ),
-            NewtonRaphsonSolver(
-                tol = 1e-8,
                 enforce_monotonic_convergence = false,
                 forcing = EisenstatWalkerForcing(),
             ),
             NewtonRaphsonSolver(
-                tol = 1e-8,
                 forcing = EisenstatWalkerForcing(),
                 jacobian = FrozenJacobian(),
                 enforce_monotonic_convergence = false,
@@ -1203,25 +1208,47 @@ end
 
         per_step = CountingJacobian(FrozenJacobian())
         solve_viscoelastic_creep(
-            NewtonRaphsonSolver(
-                inner_solver = UMFPACKFactorization(),
-                tol = 1e-8,
-                jacobian = per_step,
-            ),
+            NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), jacobian = per_step),
         )
         @test per_step.assemblies[] == nsteps
 
         recycled = CountingJacobian(RecycledJacobian())
         integrator = solve_viscoelastic_creep(
-            NewtonRaphsonSolver(
-                inner_solver = UMFPACKFactorization(),
-                tol = 1e-8,
-                jacobian = recycled,
-            ),
+            NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), jacobian = recycled),
         )
         @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
         @test integrator.u ≈ reference.u rtol=1e-8
         @test recycled.assemblies[] == 1
+    end
+
+    # The solves of the linear creep problem take one step each. What tells them apart is how the
+    # solver finds that out, counted as Jacobian assemblies per time step.
+    @testset "Viscoelastic creep, assemblies of an ordinary Newton" begin
+        reference = solve_viscoelastic_creep(direct)
+        function assemblies_per_step(; newton...)
+            jacobian = CountingJacobian(FreshJacobian())
+            integrator = solve_viscoelastic_creep(NewtonRaphsonSolver(; jacobian, newton...))
+            @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+            @test integrator.u ≈ reference.u rtol=1e-8
+            return jacobian.assemblies[] / integrator.stats.naccept
+        end
+
+        # The residual of the second iterate ends the solve, and no Jacobian is assembled there
+        # although the local problems are solved for it.
+        @test assemblies_per_step(;
+            inner_solver = UMFPACKFactorization(),
+            convergence = ResidualTolerance(1e-4),
+        ) == 1
+        # The increment test has no contraction to judge the first step by. With a factorization at
+        # hand the simplified Newton correction of the second iterate tells that nothing is left,
+        @test assemblies_per_step(; inner_solver = UMFPACKFactorization()) == 1
+        # which otherwise takes a second step with a new Jacobian,
+        @test assemblies_per_step(;
+            inner_solver = UMFPACKFactorization(),
+            convergence = ScaledIncrementTolerance(; simplified_correction = false),
+        ) == 2
+        # as it does for an iterative linear solver, where the correction is no cheaper than the step.
+        @test assemblies_per_step() == 2
     end
 
     # `PrestressedMechanicalModel` has its own residual-only entry point, which pulls the stress back
@@ -1232,7 +1259,6 @@ end
             NewtonRaphsonSolver(
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 20,
-                tol = 1e-8,
                 monitor = mref,
             ),
         )
@@ -1243,7 +1269,6 @@ end
             NewtonRaphsonSolver(
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 100,
-                tol = 1e-8,
                 jacobian = FrozenJacobian(),
                 monitor = msimplified,
             ),
@@ -1267,7 +1292,6 @@ end
         NewtonRaphsonSolver(
             inner_solver = UMFPACKFactorization(),
             max_iter = 20,
-            tol = 1e-8,
             enforce_monotonic_convergence = false,
         ),
         2.5,
@@ -1312,7 +1336,6 @@ end
         NewtonRaphsonSolver(
             inner_solver = UMFPACKFactorization(),
             max_iter = 20,
-            tol = 1e-8,
             enforce_monotonic_convergence = false,
         ),
         2.5,
@@ -1360,7 +1383,7 @@ end
     integrator = Logging.with_logger(logger) do
         solve_condensed_cuboid(
             Thunderbolt.RDQ20MFModel(),
-            NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 20, tol = 1e-8),
+            NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 20),
             2.5,
             2.5,
             Thunderbolt.GenericLocalNonlinearSolver(max_iters = 1, tol = 1e-14),
@@ -1389,7 +1412,6 @@ end
             NewtonRaphsonSolver(
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 20,
-                tol = 1e-8,
                 enforce_monotonic_convergence = false,
             ),
             2.5,
@@ -1413,7 +1435,6 @@ end
         NewtonRaphsonSolver(
             inner_solver = UMFPACKFactorization(),
             max_iter = 20,
-            tol = 1e-8,
             enforce_monotonic_convergence = false,
         ),
         2.5,
@@ -1476,6 +1497,192 @@ end
     @test_throws ArgumentError Thunderbolt.assemble_weighted_jacobian!(J, op, w, states, p, ctx)
 end
 
+"""
+One condensation pass of the stage `integrator` ended on, from the stage vector `z`, which receives
+the condensed state. `interval` scales the time interval the local problems are posed on. Returns
+what every quadrature point reports, and the entries of the tangent for a `weighted` pass.
+"""
+function condense_cuboid_stage!(z, integrator; weighted, interval = 1.0)
+    stage = integrator.cache.stage
+    sf = stage.stage_function
+    op = Thunderbolt.getoperator(sf)
+    states = Thunderbolt.stage_states(sf, z)
+    p = Thunderbolt.stage_user_parameters(sf)
+    w = Thunderbolt.stage_weights(sf)
+    ctx = Thunderbolt.stage_context(sf)
+    ctx = Thunderbolt.TimeIntegrationContext(ctx.t, ctx.Δt, interval * ctx.γ̃)
+    @test Thunderbolt.condense_internal!(op, weighted ? w : nothing, states, p, ctx).converged
+    tangent = if weighted
+        J = Thunderbolt.getJ(op)
+        Thunderbolt.assemble_weighted_jacobian!(J, op, w, states, p, ctx)
+        copy(Thunderbolt.nonzeros(J))
+    end
+    reports = stage.nlsolver.local_solver_cache.reports.data
+    return (;
+        jacobians = [report.jacobians for report in reports],
+        iterations = [report.iterations for report in reports],
+        tangent,
+    )
+end
+
+@testset "Recycled local Jacobian" begin
+    # `RecycledLocalJacobian` changes which Jacobian the local problems are iterated with, not what
+    # they converge to, and not the Jacobian their sensitivities are formed with.
+    newton(jacobian) = NewtonRaphsonSolver(;
+        inner_solver = UMFPACKFactorization(),
+        max_iter = 20,
+        enforce_monotonic_convergence = false,
+        jacobian,
+    )
+    solve_cuboid(jacobian, local_jacobian) = solve_condensed_cuboid(
+        Thunderbolt.RDQ20MFModel(),
+        newton(jacobian),
+        2.5,
+        5.0,
+        Thunderbolt.GenericLocalNonlinearSolver(jacobian = local_jacobian),
+    )
+    reference = solve_cuboid(FreshJacobian(), FreshJacobian())
+    @test reference.sol.retcode == SciMLBase.ReturnCode.Success
+
+    # Under a recycled global Jacobian most local solves are those of a residual evaluation, which
+    # then need no Jacobian at all.
+    recycled = solve_cuboid(FreshJacobian(), Thunderbolt.RecycledLocalJacobian())
+    recycled_twice = solve_cuboid(RecycledJacobian(), Thunderbolt.RecycledLocalJacobian())
+    for integrator in (recycled, recycled_twice)
+        @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+        @test integrator.u ≈ reference.u rtol=1e-6
+    end
+
+    # A strategy of the global Newton is refused by name rather than run as something it is not.
+    @test_throws ArgumentError solve_cuboid(FreshJacobian(), RecycledJacobian())
+
+    # The workers of a threaded assembly share the stored Jacobians, each writing those of its own
+    # quadrature points, and nothing else.
+    store = recycled.cache.stage.nlsolver.local_solver_cache.jacobian_cache
+    worker = Thunderbolt.duplicate_for_device(PolyesterDevice(), store)
+    @test worker.factors === store.factors && worker.ipiv === store.ipiv
+    @test worker.initial_guess !== store.initial_guess
+
+    # An iterate next to the converged one, so that every local problem has something to solve.
+    z0 = copy(reference.cache.uₙ)
+    z0[1:ndofs(reference.f.dh)] .*= 1.01
+
+    @testset "It assembles fewer local Jacobians" begin
+        z_newton = copy(z0)
+        newton_weighted = condense_cuboid_stage!(z_newton, reference; weighted = true)
+        newton_state_only = condense_cuboid_stage!(copy(z0), reference; weighted = false)
+        # Newton assembles one per pass. The one of the converged state on top of that is the
+        # sensitivities', which a residual evaluation does not form.
+        @test all(≥(1), newton_weighted.iterations)
+        @test newton_weighted.jacobians == newton_weighted.iterations .+ 1
+        @test newton_state_only.jacobians == newton_state_only.iterations
+
+        z_chord = copy(z0)
+        chord_weighted = condense_cuboid_stage!(z_chord, recycled; weighted = true)
+        chord_state_only = condense_cuboid_stage!(copy(z0), recycled; weighted = false)
+        @test all(≥(1), chord_weighted.iterations)
+        @test all(==(1), chord_weighted.jacobians)
+        @test all(≥(1), chord_state_only.iterations)
+        @test all(==(0), chord_state_only.jacobians)
+        @test z_chord ≈ z_newton rtol=1e-8
+
+        # The stored Jacobians are those of another iterate here, so a corrector solved with one of
+        # them would show in the tangent. This is the assertion a solution cannot make: the global
+        # Newton converges with an inexact tangent, too.
+        @test chord_weighted.tangent ≈ newton_weighted.tangent rtol=1e-8
+    end
+
+    @testset "A Jacobian which stops contracting is replaced" begin
+        # A tenth of the time interval poses local problems the stored Jacobians do not belong to.
+        z_newton, z_chord = copy(z0), copy(z0)
+        condense_cuboid_stage!(z_newton, reference; weighted = false, interval = 0.1)
+        first_pass = condense_cuboid_stage!(z_chord, recycled; weighted = false, interval = 0.1)
+        @test all(≥(1), first_pass.jacobians)
+        @test z_chord ≈ z_newton rtol=1e-8
+        # What replaced them serves the next solve of the same problem.
+        second_pass = condense_cuboid_stage!(copy(z0), recycled; weighted = false, interval = 0.1)
+        @test all(==(0), second_pass.jacobians)
+    end
+
+    @testset "A failed chord iteration is repeated as a Newton" begin
+        # `Θmax = Inf` never replaces a Jacobian for its contraction, so on the tenth of the time
+        # interval the chord iteration runs out of steps.
+        stubborn = solve_cuboid(FreshJacobian(), Thunderbolt.RecycledLocalJacobian(Θmax = Inf))
+        @test stubborn.sol.retcode == SciMLBase.ReturnCode.Success
+        z_newton, z_chord = copy(z0), copy(z0)
+        newton_pass = condense_cuboid_stage!(z_newton, reference; weighted = false, interval = 0.1)
+        chord_pass = condense_cuboid_stage!(z_chord, stubborn; weighted = false, interval = 0.1)
+        max_iters = Thunderbolt.GenericLocalNonlinearSolver().max_iters
+        @test chord_pass.iterations == max_iters .+ newton_pass.iterations
+        @test chord_pass.jacobians == newton_pass.jacobians
+        @test z_chord ≈ z_newton rtol=1e-8
+    end
+end
+
+# Counts the passes over the elements which a Newton solve asks of its stage.
+mutable struct CountingStage{S} <: Thunderbolt.AbstractStageFunction
+    inner::S
+    njacobian::Int
+    nresidual::Int
+end
+CountingStage(inner) = CountingStage(inner, 0, 0)
+Thunderbolt.getoperator(sf::CountingStage) = Thunderbolt.getoperator(sf.inner)
+Thunderbolt.getfunction(sf::CountingStage) = Thunderbolt.getfunction(sf.inner)
+Thunderbolt.stage_parameters(sf::CountingStage) = Thunderbolt.stage_parameters(sf.inner)
+function Thunderbolt.update_stage_linearization!(
+    sf::CountingStage,
+    r::AbstractVector,
+    z::AbstractVector,
+)
+    sf.njacobian += 1
+    return Thunderbolt.update_stage_linearization!(sf.inner, r, z)
+end
+function Thunderbolt.evaluate_stage_residual!(
+    sf::CountingStage,
+    r::AbstractVector,
+    z::AbstractVector,
+)
+    sf.nresidual += 1
+    return Thunderbolt.evaluate_stage_residual!(sf.inner, r, z)
+end
+
+# The default convergence test, which keeps what the Newton iteration hands it of its simplified
+# Newton corrections and lets none of them end a solve.
+struct CorrectionLog
+    Θ̄s::Vector{Float64}
+end
+Thunderbolt.has_converged(::CorrectionLog, args...) =
+    Thunderbolt.has_converged(ScaledIncrementTolerance(), args...)
+Thunderbolt.uses_simplified_correction(::CorrectionLog) = true
+Thunderbolt.confirms_convergence(log::CorrectionLog, correctionnorm, Θ̄) =
+    (push!(log.Θ̄s, Θ̄); false)
+
+@testset "Newton passes over the local problems once per iterate" begin
+    corrections = CorrectionLog(Float64[])
+    newton = NewtonRaphsonSolver(;
+        inner_solver = UMFPACKFactorization(),
+        max_iter = 20,
+        convergence = corrections,
+    )
+    integrator = solve_condensed_cuboid(Thunderbolt.RDQ20MFModel(), newton, 2.5, 5.0)
+    (; stage_function, nlsolver) = integrator.cache.stage
+    # Without a relative tolerance the norm of an increment does not depend on the iterate.
+    Thunderbolt.set_error_norm!(nlsolver, Thunderbolt.WeightedRMSNorm(1e-8, 0.0))
+    # An iterate next to the converged one, so that the solve has steps to take.
+    z = copy(integrator.cache.uₙ)
+    z[1:ndofs(integrator.f.dh)] .*= 1.01
+    empty!(corrections.Θ̄s)
+
+    counting = CountingStage(stage_function)
+    @test Thunderbolt.nlsolve!(z, counting, nlsolver, integrator.t)
+    # A residual evaluation of its own would solve the local problems of its iterate a second time.
+    @test counting.nresidual == 0
+    @test counting.njacobian == nlsolver.iter + 1
+    # The simplified Newton correction of an iterate is the step with the Jacobian before the one
+    # which came with its residual. With that one it would be the Newton step from the iterate.
+    @test !(first(corrections.Θ̄s) ≈ first(nlsolver.increment_ratios))
+end
+
 @testset "The consistency referee checks the weighted route" begin
     # `ConsistencyCheckWeakBoundaryCondition` differences the combination the request it is serving
     # claims to assemble. Backward Euler poses the weighted one, and that is the only route carrying
@@ -1504,15 +1711,13 @@ end
         QuasiStaticProblem(form, (0.0, 0.2)),
         BackwardEulerSolver(
             inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
-                newton = NewtonRaphsonSolver(
-                    inner_solver = UMFPACKFactorization(),
-                    max_iter = 10,
-                    tol = 1e-8,
-                ),
+                newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
             ),
         ),
         dt = 0.1,
         verbose = false,
+        abstol = 1e-8,
+        reltol = 1e-8,
     )
     @test_logs min_level = Logging.Warn solve!(integrator)
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
@@ -1553,7 +1758,7 @@ end
     problem = QuasiStaticProblem(quasistaticform, (0.0, 1.0))
     Thunderbolt.default_initial_condition!(problem.u0, problem.f)
     timestepper = HomotopyPathSolver(
-        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10, tol = 1e-8),
+        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
     )
     # Assert on the classification, not on the remedy: an earlier version of this message offered
     # `AsRateIndependent` as the way out, which does not work — the wrapper drops the velocity
@@ -1579,14 +1784,11 @@ end
         problem = QuasiStaticProblem(form, (0.0, tend))
         timestepper = BackwardEulerSolver(
             inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
-                newton = NewtonRaphsonSolver(
-                    inner_solver = UMFPACKFactorization(),
-                    max_iter = 10,
-                    tol = 1e-8,
-                ),
+                newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
             ),
         )
-        integrator = init(problem, timestepper, dt = Δt, verbose = false)
+        integrator =
+            init(problem, timestepper, dt = Δt, verbose = false, abstol = 1e-8, reltol = 1e-8)
         solve!(integrator)
         @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
         return norm(@view integrator.u[1:ndofs(form.dh)])
@@ -1631,7 +1833,7 @@ end
     )
     problem = QuasiStaticProblem(quasistaticform, (0.0, 1.0))
     timestepper = HomotopyPathSolver(
-        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10, tol = 1e-8),
+        NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
     )
     @test_throws "ViscousRobinBC" init(problem, timestepper, dt = 1.0, verbose = false)
 
@@ -1680,11 +1882,7 @@ end
 
     timestepper = BackwardEulerSolver(
         inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
-            newton = NewtonRaphsonSolver(
-                inner_solver = UMFPACKFactorization(),
-                max_iter = 10,
-                tol = 1e-8,
-            ),
+            newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10),
         ),
     )
     bcs = (ConstantPressureBC(-1e3, "right"), ViscousRobinBC(5e3, "right"))
@@ -1692,7 +1890,7 @@ end
     # Backward Euler merely *permits* a controller. Its default is the dummy, so an ordinary `init`
     # still steps at the `dt` it was given — this is the regression guard on that, since declaring the
     # algorithm adaptive is what makes passing a controller legal in the first place.
-    plain = init(build(bcs), timestepper, dt = 0.1, verbose = false)
+    plain = init(build(bcs), timestepper, dt = 0.1, verbose = false, abstol = 1e-8, reltol = 1e-8)
     @test !SciMLBase.isadaptive(plain)
     solve!(plain)
     @test plain.dt == 0.1
@@ -1704,6 +1902,8 @@ end
         verbose = false,
         controller = Deuflhard2004_B_DiscreteContinuationControllerVariant(; Θmin = 1/8, p = 1),
         dtmax = 0.5,
+        abstol = 1e-8,
+        reltol = 1e-8,
     )
     @test SciMLBase.isadaptive(controlled)
     solve!(controlled)
@@ -1749,11 +1949,18 @@ end
         (0.0, 1.0),
     )
 
-    newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10, tol = 1e-8)
+    newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10)
 
     prob = build(rate_free)
     @test ndofs(prob.f.lvh) == 0
-    plain = init(prob, BackwardEulerSolver(inner_solver = newton), dt = 0.1, verbose = false)
+    plain = init(
+        prob,
+        BackwardEulerSolver(inner_solver = newton),
+        dt = 0.1,
+        verbose = false,
+        abstol = 1e-8,
+        reltol = 1e-8,
+    )
     solve!(plain)
     @test plain.sol.retcode == SciMLBase.ReturnCode.Success
 
@@ -1766,6 +1973,8 @@ end
         ),
         dt = 0.1,
         verbose = false,
+        abstol = 1e-8,
+        reltol = 1e-8,
     )
     solve!(multilevel)
     @test multilevel.sol.retcode == SciMLBase.ReturnCode.Success
@@ -1917,12 +2126,13 @@ end
                     NewtonRaphsonSolver(
                         inner_solver = UMFPACKFactorization(),
                         max_iter = 10,
-                        tol = 1e-8,
                         monitor = DeformationMonitor(; warn_below),
                     ),
                 ),
                 dt = 1.0,
                 verbose = false,
+                abstol = 1e-8,
+                reltol = 1e-8,
             ),
         )
         # This solve never folds anything, so a threshold at zero must stay silent ...

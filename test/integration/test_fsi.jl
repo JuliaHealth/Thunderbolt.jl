@@ -105,7 +105,6 @@ function test_solve_contractile_ideal_lv_3D0D(u0fluid, fluid_model, coupler, tma
     chamber_solver = HomotopyPathSolver(
         NewtonRaphsonSolver(;
             max_iter = 10,
-            tol = 1e-2,
             # The (1,1) block is the structural Jacobian, invertible; the (2,2) block is zero by
             # construction (`ChamberBalanceCache`'s row is constant in `u`) -- exactly the saddle
             # point `SchurComplementLinearSolver` factors.
@@ -121,7 +120,12 @@ function test_solve_contractile_ideal_lv_3D0D(u0fluid, fluid_model, coupler, tma
     u₀fluid_view .= u0fluid
 
     problem = OperatorSplittingProblem(splitform, u₀, tspan)
-    integrator = init(problem, timestepper, dt = Δt, verbose = true; dtmax = 10.0);
+    # The Newton iteration of the chamber measures against the tolerances of its own subproblem. The
+    # circuit keeps the defaults.
+    abstol = TreeOption(splitform, 1e-6)
+    reltol = TreeOption(splitform, 1e-3)
+    abstol[1] = reltol[1] = 1e-2
+    integrator = init(problem, timestepper; dt = Δt, verbose = true, dtmax = 10.0, abstol, reltol);
     solve!(integrator)
     @test integrator.sol.retcode == ReturnCode.Success
     @test integrator.u ≉ u₀
@@ -317,18 +321,23 @@ function solve_coupled(material)
         HomotopyPathSolver(
             NewtonRaphsonSolver(;
                 max_iter = 15,
-                tol = 1e-9,
                 inner_solver = SchurComplementLinearSolver(LinearSolve.UMFPACKFactorization()),
             ),
         ),
         Tsit5(),
     ))
+    # Tolerances for the chamber alone. The circuit keeps the defaults.
+    abstol = TreeOption(splitform, 1e-6)
+    reltol = TreeOption(splitform, 1e-3)
+    abstol[1] = reltol[1] = 1e-9
     integrator = init(
         OperatorSplittingProblem(splitform, u₀, (0.0, 2.0)),
         timestepper;
         dt = 1.0,
         verbose = false,
         dtmax = 10.0,
+        abstol,
+        reltol,
     )
     solve!(integrator)
     return (; f, chamber, u = copy(integrator.u), retcode = integrator.sol.retcode)
@@ -433,7 +442,7 @@ function single_chamber_state(; seed = 42)
     )
     f = splitform.functions[1]
 
-    solver = HomotopyPathSolver(NewtonRaphsonSolver(; max_iter = 10, tol = 1e-2))
+    solver = HomotopyPathSolver(NewtonRaphsonSolver(; max_iter = 10))
     op = Thunderbolt.setup_stage_operator(
         f,
         solver,

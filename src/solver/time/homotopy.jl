@@ -1,18 +1,29 @@
 """
-    HomotopyPathSolver(inner_solver)
+    HomotopyPathSolver(inner_solver, [local_solver]; initial_solve = true)
 
 Solve the nonlinear problem `F(u,t)=0` with given time increments `Δt`on some interval `[t_begin, t_end]`
 where `t` is some pseudo-time parameter.
+
+The path starts from a solution: the integrator solves `F(u,t_begin)=0` from the given initial state
+when it is initialized, to the tolerances of `init`, and fails if this solve does.
+`initial_solve = false` skips this solve and starts the path from the given initial state.
+
+As a subproblem of an operator splitting the solver never takes this solve: there the state at the
+start is the one of the splitting, which the solve of a subproblem does not reach.
 """
 struct HomotopyPathSolver{LS} <: AbstractSolver
     # Read once, at setup, to build the nonlinear solver cache.
     inner_solver::AbstractNonlinearSolver
     # Solves `0 = L(F, Q)` per quadrature point for a `SteadyStateEvolution` material.
     local_solver::LS
+    initial_solve::Bool
 end
 
-HomotopyPathSolver(inner_solver::AbstractNonlinearSolver) =
-    HomotopyPathSolver(inner_solver, GenericLocalNonlinearSolver())
+HomotopyPathSolver(
+    inner_solver::AbstractNonlinearSolver,
+    local_solver = GenericLocalNonlinearSolver();
+    initial_solve = true,
+) = HomotopyPathSolver(inner_solver, local_solver, initial_solve)
 
 mutable struct HomotopyPathSolverCache{SFT, T, VT <: AbstractVector{T}, VTprev} <:
                AbstractTimeSolverCache
@@ -187,20 +198,36 @@ function setup_solver_cache(
         _uprev = alias_uprev ? uprev : recursivecopy(uprev)
     end
 
-    solver_cache = HomotopyPathSolverCache(
+    return HomotopyPathSolverCache(
         stage_function,
         inner_solver_cache,
         _u,
         _uprev,
         vtype(undef, solution_size(f)),
     )
-
-    # Make sure the initial state is consistent
-    perform_step!(f, solver_cache, t₀, 0.0) ||
-        error("Initial guess is not consistent with the model or the problem is not well-posed!")
-
-    return solver_cache
 end
+
+# The solve for the initial state is the integrator's and not the setup's, since it is measured in
+# the error norm of the integration.
+function DiffEqBase.initialize!(
+    integrator::ThunderboltTimeIntegrator,
+    cache::HomotopyPathSolverCache,
+)
+    integrator.alg.initial_solve || return nothing
+    (; abstol, reltol) = integrator.opts
+    set_error_norm!(cache, WeightedRMSNorm(abstol, reltol))
+    perform_step!(integrator.f, cache, integrator.t, zero(integrator.dt)) || error(
+        "The solve for the initial state at t = $(integrator.t) failed. Either the initial guess " *
+        "is too far from a solution or the problem is not well-posed. `initial_solve = false` on " *
+        "the `HomotopyPathSolver` starts the path from the given state instead.",
+    )
+    return nothing
+end
+
+# The parent overwrites the state of a subproblem before its first step, so the solve for the
+# initial state would be lost there.
+subproblem_solver(solver::HomotopyPathSolver) =
+    HomotopyPathSolver(solver.inner_solver, solver.local_solver, false)
 
 function perform_step!(
     f::AbstractSemidiscreteFunction,
@@ -219,6 +246,8 @@ function perform_step!(
 end
 
 contraction_rate_cache(cache::HomotopyPathSolverCache) = cache.inner_solver_cache
+set_error_norm!(cache::HomotopyPathSolverCache, norm) =
+    set_error_norm!(cache.inner_solver_cache, norm)
 
 # A rejected load step discards the trial `q` along with `u`, so the correctors computed for it have
 # to go too -- the generic `restore_state!` only copies.
@@ -268,7 +297,7 @@ function should_accept_step(
     cache,
     controller::Deuflhard2004DiscreteContinuationController,
 )
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θreject) = controller
     if contraction_rate_cache(cache).parameters.enforce_monotonic_convergence
         result = all(Θks .≤ Θreject)
@@ -290,7 +319,7 @@ function reject_step!(
     @inline g(x) = √(1+4x) - 1
 
     # Shorten dt according to (Eq. 5.24)
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θbar, Θreject, γ, Θmin, qmin, qmax, p) = controller
     for Θk in Θks
         if Θk > Θreject
@@ -309,7 +338,7 @@ function adapt_dt!(
     @inline g(x) = √(1+4x) - 1
 
     # Adapt dt with a priori estimate (Eq. 5.24)
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θbar, γ, Θmin, qmin, qmax, p) = controller
 
     Θ₀ = length(Θks) > 0 ? max(first(Θks), Θmin) : Θmin
@@ -332,7 +361,7 @@ function should_accept_step(
     cache,
     controller::Deuflhard2004_B_DiscreteContinuationControllerVariant,
 )
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θreject) = controller
     if contraction_rate_cache(cache).parameters.enforce_monotonic_convergence
         result = all(Θks .≤ Θreject)
@@ -351,7 +380,7 @@ function reject_step!(
     @inline g(x) = √(1+4x) - 1
 
     # Shorten dt according to (Eq. 5.24)
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θbar, Θreject, γ, Θmin, qmin, qmax, p) = controller
     for Θk in Θks
         if Θk > Θreject
@@ -370,7 +399,7 @@ function adapt_dt!(
     @inline g(x) = √(1+4x) - 1
 
     # Adapt dt with a priori estimate (Eq. 5.24)
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θbar, γ, Θmin, qmin, qmax, p) = controller
 
     Θ₀ = length(Θks) > 0 ? max(first(Θks), Θmin) : Θmin
@@ -396,7 +425,7 @@ function should_accept_step(
     cache,
     controller::ExperimentalDiscreteContinuationController,
 )
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θreject) = controller
     if contraction_rate_cache(cache).parameters.enforce_monotonic_convergence
         result = all(Θks .≤ Θreject)
@@ -415,7 +444,7 @@ function reject_step!(
     @inline g(x) = √(1+4x) - 1
 
     # Shorten dt according to (Eq. 5.24)
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θbar, γ, Θmin, qmin, qmax, p) = controller
     Θk = maximum(Θks)
     q = clamp(γ * (g(Θbar)/g(Θk))^(1/p), qmin, qmax)
@@ -430,7 +459,7 @@ function adapt_dt!(
     @inline g(x) = √(1+4x) - 1
 
     # Adapt dt with a priori estimate (Eq. 5.24)
-    (; Θks) = contraction_rate_cache(cache)
+    Θks = contraction_rates(contraction_rate_cache(cache))
     (; Θbar, γ, Θmin, qmin, qmax, p) = controller
     Θ₀ = length(Θks) > 0 ? max(mean(Θks), Θmin) : Θmin
     q = clamp(γ * (g(Θbar)/(2Θ₀))^(1/p), qmin, qmax)

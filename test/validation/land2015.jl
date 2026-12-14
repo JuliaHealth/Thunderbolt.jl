@@ -73,7 +73,6 @@ Thunderbolt.evaluate_coefficient(c::TimeFunctionCoefficient, cell, qp, time) = c
         # Create sparse matrix and residual vector
         timestepper = HomotopyPathSolver(
             NewtonRaphsonSolver(;
-                tol = 1e-4,
                 max_iter = 10,
                 inner_solver = LinearSolve.UMFPACKFactorization(),
                 # monitor=Thunderbolt.VTKNewtonMonitor(;outdir="./land2015-newton-debug/"),
@@ -87,6 +86,8 @@ Thunderbolt.evaluate_coefficient(c::TimeFunctionCoefficient, cell, qp, time) = c
             adaptive = true,
             verbose = true,
             maxiters = 100,
+            abstol = 1e-4,
+            reltol = 1e-4,
         )
 
         solve!(integrator)

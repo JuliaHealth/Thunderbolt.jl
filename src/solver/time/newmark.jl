@@ -20,6 +20,8 @@ The nonlinear solver therefore sees the residual and tangent
 r(u) = M a(u) + f_\mathrm{int}(u) - f_\mathrm{ext} , \qquad
 J(u) = K(u) + \frac{1}{\beta \Delta t^2} M .
 ```
+Its iteration starts from ``u_n + \Delta t\, v_n``, for which ``v(u) = v_n`` under the average
+acceleration rule.
 
 !!! note "Displacement form, not acceleration form"
     Textbooks usually solve the *acceleration* form, whose effective mass matrix
@@ -33,7 +35,8 @@ stable, second order, and energy conserving. ``\gamma > 1/2`` adds numerical dis
 the scheme to first order.
 
 Error tolerances are `init` keywords (`reltol`, `abstol`) as everywhere else in SciML, not fields
-here.
+here. The step size control and the Newton iteration of the default `inner_solver` both measure
+against them.
 
 Damping is not supported yet; the model is `M ü + f_int(u) = f_ext`.
 """
@@ -78,6 +81,7 @@ mutable struct InertiaStageOperator{OpType, MassOpType, VectorType, T} <: Abstra
 end
 
 getJ(op::InertiaStageOperator) = getJ(op.op)
+step_size_weight(op::InertiaStageOperator, sf::AbstractStageFunction) = inv(op.c)
 condensed_operator(op::InertiaStageOperator) = condensed_operator(op.op)
 Base.eltype(sop::InertiaStageOperator) = eltype(getJ(sop))
 Base.size(sop::InertiaStageOperator, args...) = size(getJ(sop), args...)
@@ -185,6 +189,21 @@ mutable struct NewmarkStage{FType, OpType, MapType, PType} <: AbstractStageFunct
     p::PType
 end
 
+# The velocity is state of the scheme as well and moves with the displacement, `Δv = ∂v∂u Δu`, so an
+# increment is small once it is small for both.
+function increment_norm(norm::WeightedRMSNorm, Δu, u, sf::NewmarkStage)
+    (; abstol, reltol) = norm
+    rate = stage_parameters(sf).slots.v
+    free = Ferrite.free_dofs(getch(getfunction(sf)))
+    s = zero(eltype(Δu))
+    @inbounds for i in free
+        v = rate.slope * (u[i] - rate.anchor[i])
+        s += abs2(Δu[i] / (abstol + reltol * abs(u[i])))
+        s += abs2(rate.slope * Δu[i] / (abstol + reltol * abs(v)))
+    end
+    return sqrt(s / 2length(free))
+end
+
 getoperator(sf::NewmarkStage) = sf.op
 getfunction(sf::NewmarkStage) = sf.f
 stage_mapping(sf::NewmarkStage) = sf.mapping
@@ -288,6 +307,7 @@ end
     of the scheme's own. The condensed internal variables stay linear; they have no derivative here.
 """
 velocity(cache::NewmarkSolverCache) = cache.vₙ
+set_error_norm!(cache::NewmarkSolverCache, norm) = set_error_norm!(cache.stage.nlsolver, norm)
 @doc (@doc velocity) acceleration(cache::NewmarkSolverCache) = cache.aₙ
 velocity(integrator::ThunderboltTimeIntegrator) = velocity(integrator.cache)
 acceleration(integrator::ThunderboltTimeIntegrator) = acceleration(integrator.cache)
@@ -614,6 +634,7 @@ function OrdinaryDiffEqCore.perform_step!(
     integrator::ThunderboltTimeIntegrator,
     cache::NewmarkSolverCache,
 )
+    set_error_norm!(cache, WeightedRMSNorm(integrator.opts.abstol, integrator.opts.reltol))
     if !perform_step!(integrator.f, cache, integrator.t, integrator.dt)
         integrator.force_stepfail = true
         return nothing
@@ -630,6 +651,9 @@ function perform_step!(f::ElastodynamicsFunction, cache::NewmarkSolverCache, t, 
     z = stage.z
     fe = fe_dof_range(f.structural)
 
+    # The Newton iteration starts from the displacement which the velocity leads to. Starting from
+    # `uₙ` itself would pose it a stage with the velocity `-vₙ`.
+    @inbounds @views @.. uₙ[f.state_mapping.dofs] += Δt * vₙ
     update_constraints!(f, cache, t + Δt)
     init_stage!(z, stage_function, uₙ)
     zprev = stage.zprev

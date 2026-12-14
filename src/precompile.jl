@@ -93,7 +93,6 @@ if Preferences.@load_preference("precompile_workload", true)
                                 newton = NewtonRaphsonSolver(
                                     inner_solver = LinearSolve.UMFPACKFactorization(),
                                     max_iter = 10,
-                                    tol = 1e-8,
                                 ),
                             ),
                         ),

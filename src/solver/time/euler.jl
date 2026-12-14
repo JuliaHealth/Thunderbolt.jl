@@ -242,6 +242,8 @@ end
 # a linear problem fails by naming the stage instead of inventing a rate.
 contraction_rate_cache(cache::BackwardEulerSolverCache) = contraction_rate_cache(cache.stage)
 contraction_rate_cache(stage::BackwardEulerStageCache) = stage.nlsolver
+set_error_norm!(cache::BackwardEulerSolverCache, norm) = set_error_norm!(cache.stage, norm)
+set_error_norm!(stage::BackwardEulerStageCache, norm) = set_error_norm!(stage.nlsolver, norm)
 
 restore_state!(u::AbstractVector, uprev::AbstractVector, cache::BackwardEulerSolverCache) =
     restore_state!(u, uprev, cache.stage)
@@ -273,14 +275,16 @@ function _setup_local_solver_cache(
     singleQsize = internal_variable_size(material_model, nothing, nothing)
     @debug "Setting up local nonlinear solver with size(Q)=$(singleQsize) for material $(material_model)" _group=:nlsolve
     residual = zeros(singleQsize)
+    reports = setup_local_solve_reports(dh, lvh, singleQsize, cellset)
     return GenericLocalNonlinearSolverCache(;
         params = local_solver,
         J = zeros(singleQsize, singleQsize),
         residual = residual,
         rhs_corrector = zeros(singleQsize),
-        reports = setup_local_solve_reports(dh, lvh, singleQsize, cellset),
+        reports = reports,
         jacobian_config = setup_local_jacobian_config(residual),
         derivative_config = setup_local_derivative_config(residual),
+        jacobian_cache = setup_local_jacobian_cache(local_solver.jacobian, reports, singleQsize),
     )
 end
 function _setup_local_solver_cache(

@@ -434,6 +434,18 @@ function stage_states(sf::AbstractStageFunction, z::AbstractVector)
 end
 
 stage_context(sf::AbstractStageFunction) = stage_parameters(sf).ctx
+
+"""
+    step_size_weight(sf)
+
+The weight of the mass matrix in the Jacobian of the stage `sf`, which is how the time step size
+enters it most strongly: `1/Δt` for a first order scheme, `1/(β Δt²)` for Newmark.
+
+A Jacobian which is reused after a change of the step size is off by the relative change of this
+weight on every mode which the inertia dominates.
+"""
+step_size_weight(sf::AbstractStageFunction) = step_size_weight(getoperator(sf), sf)
+step_size_weight(op, sf::AbstractStageFunction) = inv(stage_context(sf).Δt)
 stage_user_parameters(sf::AbstractStageFunction) = stage_parameters(sf).p
 stage_weights(sf::AbstractStageFunction) = stage_parameters(sf).weights
 stage_is_condensed(sf::AbstractStageFunction) = stage_parameters(sf).condensed

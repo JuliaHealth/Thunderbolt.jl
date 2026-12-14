@@ -42,6 +42,46 @@ function elastodynamic_bar(;
     )
 end
 
+# The stage of a bar at rest after one Newmark step of size `Δt`.
+function newmark_stage_after_step(f, Δt)
+    problem = ElastodynamicsProblem(
+        f,
+        zeros(solution_size(f)),
+        zeros(length(solution_indices_of_velocity(f))),
+        (0.0, 1.0),
+    )
+    integrator = init(problem, NewmarkSolver(), dt = Δt, adaptive = false, verbose = false)
+    SciMLBase.step!(integrator)
+    return integrator.cache.stage.stage_function
+end
+
+@testset "The step size enters the Newmark stage matrix as 1/(β Δt²)" begin
+    # This is what a recycled Jacobian compares between the step it was assembled in and the
+    # current one: halving the step size quadruples the weight of the mass matrix.
+    f = elastodynamic_bar(; ncells = (1, 1, 1))
+    weights = map((0.1, 0.05)) do Δt
+        Thunderbolt.step_size_weight(newmark_stage_after_step(f, Δt))
+    end
+    @test weights[1] ≈ 1 / (0.25 * 0.1^2)
+    @test weights[2] ≈ 4 * weights[1]
+end
+
+@testset "The error norm measures the velocity which Newmark reconstructs" begin
+    # The scheme solves for the displacement and carries the velocity `v(u)` along, which moves by
+    # `γ/(β Δt) Δu = 2/Δt Δu`. With one tolerance for both fields the norm is the one of the
+    # displacement, here 1, times √((1 + (2/Δt)²)/2).
+    f = elastodynamic_bar(; ncells = (1, 1, 1))
+    abstol = 1e-6
+    errornorm = Thunderbolt.WeightedRMSNorm(abstol, 0.0)
+    Δu = fill(abstol, ndofs(f.structural.dh))
+    Ferrite.apply_zero!(Δu, Thunderbolt.getch(f.structural))
+    for Δt in (0.1, 0.05)
+        stage = newmark_stage_after_step(f, Δt)
+        scaled = Thunderbolt.increment_norm(errornorm, Δu, zero(Δu), stage)
+        @test scaled ≈ sqrt((1 + (2 / Δt)^2) / 2)
+    end
+end
+
 @testset "Newmark refuses a lumped mass" begin
     # The stage combines M and K on one sparsity pattern, which a `Diagonal` mass has not.
     f = elastodynamic_bar(; ncells = (1, 1, 1), mass = LumpedMass())
@@ -52,12 +92,23 @@ end
 Solve to `tend` and return the integrator. `v0` is given as a function of the dof index modulo the
 spatial dimension, so a velocity field can be written without a coordinate lookup.
 """
-function solve_elastodynamic(f, v0, tend, Δt; β = 1 / 4, γ = 1 / 2, adaptive = false, kwargs...)
+function solve_elastodynamic(
+    f,
+    v0,
+    tend,
+    Δt;
+    β = 1 / 4,
+    γ = 1 / 2,
+    inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(),
+    adaptive = false,
+    kwargs...,
+)
     u0 = zeros(solution_size(f))
     Thunderbolt.default_initial_condition!(u0, f)
     problem = ElastodynamicsProblem(f, u0, v0, (0.0, tend))
     # `reltol`/`abstol` are `init` keywords, as everywhere else in SciML -- not solver fields.
-    integrator = init(problem, NewmarkSolver(; β, γ), dt = Δt; adaptive, verbose = false, kwargs...)
+    solver = NewmarkSolver(; β, γ, inner_solver)
+    integrator = init(problem, solver, dt = Δt; adaptive, verbose = false, kwargs...)
     solve!(integrator)
     return integrator
 end
@@ -86,6 +137,14 @@ function bending_velocity(f, amplitude)
     return v0
 end
 
+# Records the iterate every Newton step is taken from, the first of which is the start value.
+struct StartValueMonitor
+    iterates::Vector{Vector{Float64}}
+end
+Thunderbolt.nonlinear_step_monitor(cache, t, f, u, monitor::StartValueMonitor) =
+    push!(monitor.iterates, copy(u))
+Thunderbolt.nonlinear_finalize_monitor(cache, t, f, ::StartValueMonitor) = nothing
+
 @testset "Elastodynamics" begin
     @testset "Uniform translation is integrated exactly" begin
         # A rigid translation leaves the deformation gradient at the identity, so the internal forces
@@ -97,14 +156,88 @@ end
         tend = 0.5
         integrator = solve_elastodynamic(f, v0, tend, tend / 2)
 
-        # The scheme is exact here; what is not is the nonlinear solve, whose default tolerance is an
-        # absolute residual. The inertia enters the residual weighted by `1/(βΔt²)`, so a converged
-        # residual corresponds to a displacement error of that order — hence the tolerances below are
-        # a statement about the Newton, not about Newmark.
+        # The scheme is exact here, and the Newton iteration starts from `uₙ + Δt vₙ`, which is the
+        # solution of the step, so it has nothing to correct.
         @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
         @test integrator.u[solution_indices_of_displacement(f)]≈tend .* v0 rtol=1e-7
         @test velocity(integrator)≈v0 rtol=1e-7
         @test norm(acceleration(integrator)) < 1e-6
+    end
+
+    @testset "The Newton iteration starts where the velocity leads" begin
+        # From `uₙ + Δt vₙ`, that is, and from the prescribed displacement where there is one: the
+        # right end of the bar is pulled at a constant rate, which its reconstructed velocity
+        # overshoots after the first step.
+        Δt, rate = 0.05, 0.1
+        mesh = generate_mesh(Hexahedron, (2, 1, 1), Vec((0.0, 0.0, 0.0)), Vec((1.0, 0.2, 0.2)))
+        dbcs = [
+            Dirichlet(:d, getfacetset(mesh, "left"), (x, t) -> [0.0, 0.0, 0.0], [1, 2, 3]),
+            Dirichlet(:d, getfacetset(mesh, "right"), (x, t) -> [rate * t, 0.0, 0.0], [1, 2, 3]),
+        ]
+        f = semidiscretize(
+            ElastodynamicsModel(
+                :d,
+                :v,
+                PK1Model(Guccione1991PassiveModel(), ORTHO_MS),
+                (),
+                ConstantCoefficient(1.0),
+            ),
+            FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3); dbcs),
+            mesh,
+        )
+        monitor = StartValueMonitor(Vector{Float64}[])
+        integrator = init(
+            ElastodynamicsProblem(f, (0.0, 1.0)),
+            NewmarkSolver(;
+                inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(;
+                    newton = NewtonRaphsonSolver(; monitor),
+                ),
+            ),
+            dt = Δt,
+            adaptive = false,
+            verbose = false,
+        )
+        SciMLBase.step!(integrator)
+        u₁ = integrator.u[solution_indices_of_displacement(f)]
+        v₁ = copy(velocity(integrator))
+        empty!(monitor.iterates)
+        SciMLBase.step!(integrator)
+        start = first(monitor.iterates)
+
+        dh = f.structural.dh
+        free = Ferrite.free_dofs(Thunderbolt.getch(f.structural))
+        @test norm(v₁[free]) > 0
+        @test start[free] ≈ (u₁ .+ Δt .* v₁)[free]
+        # The first displacement dof of every node on the right end
+        pulled = Int[]
+        for cell in CellIterator(dh), (i, x) in enumerate(getcoordinates(cell))
+            x[1] ≈ 1.0 && push!(pulled, celldofs(cell)[3(i-1)+1])
+        end
+        @test all(≈(rate * 2Δt), start[pulled])
+        @test !(u₁[pulled] .+ Δt .* v₁[pulled] ≈ start[pulled])
+    end
+
+    @testset "The Newton iteration measures against the tolerances of the time integration" begin
+        # Observed as the Newton steps of eight time steps. A loose tolerance accepts every first
+        # step, a tight one asks for a second.
+        function newton_steps(; kwargs...)
+            monitor = StartValueMonitor(Vector{Float64}[])
+            f = elastodynamic_bar()
+            inner_solver =
+                Thunderbolt.MultiLevelNewtonRaphsonSolver(; newton = NewtonRaphsonSolver(; monitor))
+            integrator = solve_elastodynamic(
+                f,
+                bending_velocity(f, 20.0),
+                0.02,
+                0.0025;
+                inner_solver,
+                kwargs...,
+            )
+            @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+            return length(monitor.iterates)
+        end
+        @test newton_steps(; abstol = 1e-2, reltol = 1e-2) == 8
+        @test newton_steps(; abstol = 1e-8, reltol = 1e-8) > 8
     end
 
     @testset "A nonzero equilibrium stays at rest" begin
@@ -127,6 +260,9 @@ end
             FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3); dbcs),
             mesh,
         )
+        # The Newton iteration bounds how close the first solve gets to the equilibrium and how
+        # well the second one holds it, so its tolerances sit below what is asserted of both.
+        tolerances = (; abstol = 1e-8, reltol = 1e-8)
         # Reach the static equilibrium of the held boundary first. `γ = 1` is maximal numerical
         # dissipation, which is what drives the free vibration out; the conserving scheme below would
         # oscillate about the equilibrium forever and never settle.
@@ -137,6 +273,7 @@ end
             1.0;
             γ = 1.0,
             β = 1.0,
+            tolerances...,
         )
         @test settled.sol.retcode == SciMLBase.ReturnCode.Success
         u_eq = copy(settled.u)
@@ -149,7 +286,7 @@ end
             zeros(length(solution_indices_of_velocity(f))),
             (0.0, 5.0),
         )
-        integrator = init(problem, NewmarkSolver(), dt = 0.5, verbose = false)
+        integrator = init(problem, NewmarkSolver(); dt = 0.5, verbose = false, tolerances...)
         solve!(integrator)
         @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
         @test integrator.u≈u_eq rtol=1.0e-6
@@ -369,19 +506,20 @@ end
         f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
         integrator = init(
             ElastodynamicsProblem(f, zeros(solution_size(f)), bending_velocity(f, 0.2), (0.0, 0.5)),
-            # A tolerance the Newton cannot reach, so every attempt fails.
             NewmarkSolver(
                 inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver(
                     newton = NewtonRaphsonSolver(
                         inner_solver = UMFPACKFactorization(),
                         max_iter = 2,
-                        tol = 1.0e-30,
                     ),
                 ),
             ),
             dt = 0.02,
             adaptive = true,
             verbose = false,
+            # Tolerances the Newton cannot reach, so every attempt fails.
+            abstol = 1.0e-30,
+            reltol = 1.0e-30,
         )
         dt₀ = integrator.dt
         with_logger(NullLogger()) do
@@ -783,12 +921,13 @@ end
             inner_solver = NewtonRaphsonSolver(
                 inner_solver = UMFPACKFactorization(),
                 max_iter = 10,
-                tol = 1e-8,
             ),
         ),
         dt = 0.05,
         adaptive = false,
         verbose = false,
+        abstol = 1e-8,
+        reltol = 1e-8,
     )
     solve!(integrator)
     @test integrator.sol.retcode == SciMLBase.ReturnCode.Success

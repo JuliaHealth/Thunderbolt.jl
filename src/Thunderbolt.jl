@@ -404,6 +404,8 @@ export
     FreshJacobian,
     FrozenJacobian,
     RecycledJacobian,
+    ResidualTolerance,
+    ScaledIncrementTolerance,
     NewtonRaphsonSolver,
     MultiLevelNewtonRaphsonSolver,
     HomotopyPathSolver,

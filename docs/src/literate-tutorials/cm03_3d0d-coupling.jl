@@ -151,7 +151,6 @@ tspan = (0.0, 10.0);    #hide
 chamber_solver = HomotopyPathSolver(
     NewtonRaphsonSolver(;
         max_iter=10,
-        tol=1e-2,
         inner_solver=SchurComplementLinearSolver(LinearSolve.UMFPACKFactorization())
     )
 )
@@ -168,8 +167,16 @@ end
 #     `solution_variable_names(splitform)` lists what is available here: the displacement field, the
 #     chamber pressure `:pₗᵥ` introduced by the coupler, and the twelve circuit states.
 
+# The Newton iteration of the chamber has no tolerance of its own. It measures its increments against
+# the error tolerances of the time integration, which `init` takes as `abstol` and `reltol`. A
+# `TreeOption` holds one value per subproblem, so the chamber can be solved loosely here while the
+# circuit keeps the defaults.
+abstol = TreeOption(splitform, 1e-6)
+reltol = TreeOption(splitform, 1e-3)
+abstol[1] = reltol[1] = 1e-2
+
 problem = OperatorSplittingProblem(splitform, u₀, tspan)
-integrator = init(problem, timestepper, dt=dt₀, verbose=true; dtmax=10.0);
+integrator = init(problem, timestepper; dt=dt₀, verbose=true, dtmax=10.0, abstol, reltol);
 
 ## f2 = Figure()
 ## axs = [

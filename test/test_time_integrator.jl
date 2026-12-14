@@ -384,6 +384,7 @@ struct StubNewtonCache <: Thunderbolt.AbstractNonlinearSolverCache
     Θks::Vector{Float64}
     parameters::NamedTuple{(:enforce_monotonic_convergence,), Tuple{Bool}}
 end
+Thunderbolt.contraction_rates(cache::StubNewtonCache) = cache.Θks
 
 # The controllers read only the Newton history, so the stage the cache carries is irrelevant here.
 stub_homotopy_cache(Θks; enforce = true) = Thunderbolt.HomotopyPathSolverCache(

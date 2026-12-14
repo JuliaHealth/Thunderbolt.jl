@@ -13,7 +13,8 @@
 """
     contraction_rate_cache(solver_cache)
 
-The global Newton cache whose contraction rates ``\\Theta_k`` a *convergence driven* controller reads.
+The global Newton cache whose contraction rates ``\\Theta_k`` a *convergence driven* controller reads
+through [`contraction_rates`](@ref).
 
 Two families of controller live in this package and they are driven by different things. The
 [`PIDController`](@ref) below reads a local error estimate and controls the temporal accuracy. The
