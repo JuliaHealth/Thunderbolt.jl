@@ -8,6 +8,43 @@ abstract type AbstractTimeSolverCache end
 # TODO remove
 getJ(op) = op.J
 
+# The linear solver at the bottom of a solver description.
+_linear_solver(alg) = alg
+_linear_solver(solver::AbstractSolver) = _linear_solver(solver.inner_solver)
+
+"""
+    _stage_strategy(strategy, integrator, dh, ch, solver)
+
+The assembly strategy of the stage operator `solver` builds from `integrator` over `dh`.
+
+It is `strategy` unless a term of `integrator` declares [`algebraic_couplings`](@ref) or the linear
+solver of `solver` asks for a block layout ([`linear_block_sizes`](@ref)). In that case the operator
+specification is rebuilt with both, keeping the scheduling and the device of `strategy`.
+"""
+function _stage_strategy(strategy, integrator, dh, ch, solver)
+    couplings =
+        Tuple(c for term in _coupling_terms(integrator) for c in algebraic_couplings(term, dh))
+    block_sizes = linear_block_sizes(_linear_solver(solver), dh)
+    isempty(couplings) && block_sizes === nothing && return strategy
+    spec = FerriteOperators.operator_specification(strategy.form)
+    spec isa StandardOperatorSpecification || return strategy
+    shared = (;
+        algebraic_couplings = (spec.algebraic_couplings..., couplings...),
+        constraint_handler = something(spec.constraint_handler, ch),
+        sparsity_entries = spec.sparsity_entries,
+    )
+    # CSC blocks, because a direct solver factorizes the diagonal blocks.
+    new_spec =
+        block_sizes === nothing ?
+        StandardOperatorSpecification(; shared..., matrix_type = spec.matrix_type) :
+        FerriteOperators.BlockedOperatorSpecification(
+            block_sizes,
+            BlockMatrix{Float64, Matrix{SparseMatrixCSC{Float64, Int}}};
+            shared...,
+        )
+    return AssemblyStrategy(FullAssembly(new_spec), strategy.scheduling, strategy.device)
+end
+
 # Nonlinear
 setup_stage_operator(f::NullFunction, solver::AbstractSolver, local_solver_cache, t₀) =
     NullOperator{Float64, solution_size(f), solution_size(f)}()

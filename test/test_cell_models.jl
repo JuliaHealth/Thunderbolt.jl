@@ -41,7 +41,7 @@ end
 
     @testset "Unstretched cell follows Aliev-Panfilov" begin
         u₀ = [0.0, 0.2, 0.0]
-        for x in (nothing, 1.0)
+        for x in (nothing, (; λ = 1.0))
             u, _ = integrate_cell(model, u₀, x, 2; tf = 100.0)
             uap, _ = integrate_cell(model.ap, u₀[1:2], nothing, 2; tf = 100.0)
             @test u[1:2] ≈ uap
@@ -51,19 +51,20 @@ end
     @testset "Stretch depolarizes, compression does not" begin
         du = zeros(3)
         rest = zeros(3)
-        T.cell_rhs!(du, rest, 1.1, 0.0, model)
+        T.cell_rhs!(du, rest, (; λ = 1.1), 0.0, model)
         @test du[2] > 0
-        T.cell_rhs!(du, rest, 0.9, 0.0, model)
+        T.cell_rhs!(du, rest, (; λ = 0.9), 0.0, model)
         @test du[2] == 0
         # The current vanishes at its reversal potential.
         duref = zeros(3)
-        T.cell_rhs!(du, [0.0, model.Eₛ, 0.0], 1.1, 0.0, model)
-        T.cell_rhs!(duref, [0.0, model.Eₛ, 0.0], 1.0, 0.0, model)
+        T.cell_rhs!(du, [0.0, model.Eₛ, 0.0], (; λ = 1.1), 0.0, model)
+        T.cell_rhs!(duref, [0.0, model.Eₛ, 0.0], (; λ = 1.0), 0.0, model)
         @test du[2] ≈ duref[2]
     end
 
     @testset "Sufficient stretch triggers an action potential" begin
-        _, peak = integrate_cell(model, zeros(3), 1.0 + 2 * 0.005 / model.Gₛ, 2; tf = 2000.0)
+        x = (; λ = 1.0 + 2 * 0.005 / model.Gₛ)
+        _, peak = integrate_cell(model, zeros(3), x, 2; tf = 2000.0)
         @test peak > 0.9
     end
 

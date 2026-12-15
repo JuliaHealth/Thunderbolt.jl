@@ -11,6 +11,7 @@ Supertype for all functions coming from PDE discretizations.
 """
 abstract type AbstractSemidiscreteFunction <: SciMLBase.AbstractDiffEqFunction{true} end
 get_strategy(::AbstractSemidiscreteFunction) = default_strategy()
+getch(f::AbstractSemidiscreteFunction) = f.ch
 
 abstract type AbstractPointwiseFunction <: AbstractSemidiscreteFunction end
 
@@ -24,6 +25,29 @@ struct NullFunction <: AbstractSemidiscreteFunction
 end
 
 solution_size(f::NullFunction) = f.ndofs
+
+"""
+    PointData(columns::NamedTuple)
+
+Per-point data with one vector per name. Indexing assembles the named tuple of one point.
+"""
+struct PointData{T, C <: NamedTuple} <: AbstractVector{T}
+    columns::C
+end
+
+function PointData(columns::NamedTuple{names}) where {names}
+    T = NamedTuple{names, Tuple{map(eltype, values(columns))...}}
+    return PointData{T, typeof(columns)}(columns)
+end
+
+Base.size(x::PointData) = size(first(x.columns))
+Base.@propagate_inbounds Base.getindex(x::PointData, i::Int) = map(column -> column[i], x.columns)
+
+adapt_vector_type(::Type{VT}, x::PointData) where {VT} =
+    PointData(map(column -> adapt_vector_type(VT, column), x.columns))
+adapt_vector_type(::Type{<:Vector}, x::PointData) = x
+Adapt.adapt_structure(to, x::PointData) =
+    PointData(map(column -> Adapt.adapt(to, column), x.columns))
 
 """
     PointwiseODEFunction
@@ -94,16 +118,13 @@ solution_size(f::AffineSteadyStateFunction) = ndofs(f.dh)
 """
     AbstractSolidMechanicsFunction <: AbstractSemidiscreteFunction
 
-A spatially discrete solid mechanics problem: a displacement field, quadrature point local internal
-variables condensed into the tail of the solution vector, and Dirichlet conditions from a
-`ConstraintHandler`.
+A spatially discrete solid mechanics problem: a displacement field, algebraic variables such as a
+chamber pressure, quadrature point local internal variables condensed into the tail of the solution
+vector, and Dirichlet conditions from a `ConstraintHandler`.
 
 It classifies the *spatial* problem only. Whether the inertial terms are present is a property of the
 concrete function ([`QuasiStaticFunction`](@ref) versus [`ElastodynamicsFunction`](@ref)), and the time
 scheme is the solver's business.
-
-Not every solid mechanics problem in this package subtypes it: the coupled FSI and 3D-0D functions are
-blocked functions and live outside this branch.
 
 ## Interface
 
@@ -120,8 +141,9 @@ abstract type AbstractSolidMechanicsFunction <: AbstractSemidiscreteFunction end
 """
     QuasiStaticFunction{...}
 
-A discrete nonlinear (possibly multi-level) problem with time dependent terms.
-Abstractly written we want to solve the problem G(u, q, t) = 0, L(u, q, dₜq, t) = 0 on some time interval [t₁, t₂].
+A discrete nonlinear (possibly multi-level) problem without inertia.
+Abstractly written we want to solve the problem G(u, dₜu, q, t) = 0, L(u, q, dₜq, t) = 0 on some time
+interval [t₁, t₂]. Whether a term reads the rate `dₜu` decides which solvers may step the problem.
 """
 struct QuasiStaticFunction{
     I <: AbstractNonlinearIntegrator,
@@ -156,8 +178,9 @@ struct ElastodynamicsFunction{
     MAP,
     AS <: AbstractAssemblyStrategy,
 } <: AbstractSolidMechanicsFunction
-    # The *state*: displacement and velocity, both genuine fields, plus the condensed internal
-    # variables. This is what the solution vector holds.
+    # The *state*: displacement and velocity, both genuine fields, the algebraic variables of the
+    # structural problem, and the condensed internal variables. This is what the solution vector
+    # holds.
     dh::DH
     ch::CH
     lvh::LVH
@@ -168,7 +191,8 @@ struct ElastodynamicsFunction{
     mass_term::MI
     # Wiring from the structural numbering into the state numbering: `state_mapping` for the block a
     # stage solves for, `velocity_dofs` for the block a scheme reconstructs. `velocity_dofs[i]` is the
-    # state dof carrying the velocity at structural displacement dof `i`.
+    # state dof carrying the velocity at structural displacement dof `i`. The displacement dofs lead
+    # the structural numbering, and an algebraic variable has no velocity.
     state_mapping::MAP
     velocity_dofs::Vector{Int}
     assembly_strategy::AS
@@ -183,6 +207,10 @@ the internal force term, which lives on the structural sub-problem rather than o
 """
 get_volume_integrator(f::AbstractSolidMechanicsFunction) = f.integrator
 get_volume_integrator(f::ElastodynamicsFunction) = f.structural.integrator
+
+# The problem without inertia a solid mechanics function is built on.
+_quasistatic_function(f::QuasiStaticFunction) = f
+_quasistatic_function(f::ElastodynamicsFunction) = f.structural
 
 solution_size(f::AbstractSolidMechanicsFunction) = ndofs(f.dh)+ndofs(f.lvh)
 
@@ -231,8 +259,23 @@ _field_variables(dh) = SolutionVariable[
     FieldVariable(name, dh, Base.OneTo(ndofs(dh))) for name in Ferrite.getfieldnames(dh)
 ]
 
+# One per scalar algebraic variable of `dh`, with the default `algebraic_model` gives it.
+function _algebraic_variables(dh, algebraic_model)
+    vars = SolutionVariable[]
+    _has_algebraic_variables(dh) || return vars
+    for name in dh.algebraic_names
+        dofs = algebraic_dofs(dh, name)
+        length(dofs) == 1 || continue
+        push!(vars, GlobalVariable(name, only(dofs), algebraic_default(algebraic_model, name)))
+    end
+    return vars
+end
+
 function solution_variables(f::AbstractSolidMechanicsFunction)
-    vars = _field_variables(f.dh)
+    vars = append!(
+        _field_variables(f.dh),
+        _algebraic_variables(f.dh, get_volume_integrator(f).algebraic_model),
+    )
     ndofs(f.lvh) == 0 && return vars
     for sdh in f.dh.subdofhandlers
         append!(vars, _internal_state_variables(f, get_volume_integrator(f), sdh))
@@ -329,7 +372,7 @@ end
 # transmembrane potential is one slot of every point's ionic state vector -- the state's default below
 # supplies it.
 default_initial_condition!(u::AbstractVector, ::FieldVariable) = u
-default_initial_condition!(u::AbstractVector, ::GlobalVariable) = u
+default_initial_condition!(u::AbstractVector, v::GlobalVariable) = (u[v.index] = v.default; u)
 
 function default_initial_condition!(u::AbstractVector, v::LocalStateVariable)
     # `default_initial_state!` speaks in whole per-point state vectors, so write the whole block even when

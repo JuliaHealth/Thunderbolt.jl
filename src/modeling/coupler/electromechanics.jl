@@ -1,3 +1,39 @@
+@doc raw"""
+    FiberStretch(displacement_symbol, microstructure)
+
+The fiber stretch $\lambda = ||\bm{F} \cdot \bm{f}_0||$ of the displacement field `displacement_symbol`
+as source of an exchange in an [`ElectromechanicsModel`](@ref).
+"""
+struct FiberStretch{M}
+    displacement_symbol::Symbol
+    microstructure::M
+end
+
+"""
+    ElectromechanicsModel(electrophysiology, mechanics, exchanges)
+
+An electrophysiology model and a solid mechanics model, which exchange data through `exchanges`.
+
+Each exchange is a pair `target => source`. The `target` is a [`DofFieldCoefficient`](@ref) which one
+of the two models reads. Its values are overwritten with the `source` of the other model right before
+the reading model is advanced in time. A source is either
+
+  * `(name, state)` for the state `state` of the cell models behind the solution variable `name`, or
+  * a [`FiberStretch`](@ref) of the mechanical model.
+
+The two models may live on different meshes:
+
+    semidiscretize(model, (ep_discretization, mechanics_discretization), (ep_mesh, mechanics_mesh))
+
+The result is a split function with the electrophysiology as first and the mechanics as second
+subproblem.
+"""
+struct ElectromechanicsModel{EP, M, EX}
+    electrophysiology::EP
+    mechanics::M
+    exchanges::EX
+end
+
 struct FiberStretchSubdomainCache{SDH, CV, CVS, FC}
     sdh::SDH
     dofrange::UnitRange{Int}

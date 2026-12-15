@@ -70,8 +70,8 @@ The Aliev-Panfilov model `ap` with a stretch activated current and a normalized 
 in the spirit of [NasPan:2004:eme](@citet) and [PanKelNas:2005:sop](@citet). The current enters the
 rate of the transmembrane potential as ``-c_t I_{\mathrm{s}}``.
 
-The fiber stretch ``\lambda`` is what the model is handed as its `x`, where `nothing` is an
-unstretched cell.
+The fiber stretch ``\lambda`` is read from the `x` the model is handed, as `x.λ`. A cell which is
+handed `nothing` is unstretched.
 """
 Base.@kwdef struct ParametrizedStretchActivatedAlievPanfilovModel{T} <: AbstractIonicModel
     ap::ParametrizedAlievPanfilovModel{T} = ParametrizedAlievPanfilovModel{T}()
@@ -91,8 +91,8 @@ default_initial_state(::ParametrizedStretchActivatedAlievPanfilovModel) = [0.0, 
     φₘ,
     ::Nothing,
 ) = zero(φₘ)
-@inline stretch_activated_current(p::ParametrizedStretchActivatedAlievPanfilovModel, φₘ, λ) =
-    p.Gₛ * max(λ - 1, 0) * (φₘ - p.Eₛ)
+@inline stretch_activated_current(p::ParametrizedStretchActivatedAlievPanfilovModel, φₘ, x) =
+    p.Gₛ * max(x.λ - 1, 0) * (φₘ - p.Eₛ)
 
 function cell_rhs!(
     du::TD,

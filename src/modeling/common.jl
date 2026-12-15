@@ -107,6 +107,55 @@ The declaration belongs to the term that reads the unknown, so a model states it
 """
 algebraic_variables(term) = ()
 
+"""
+    algebraic_default(term, name) -> Float64
+
+The value of the algebraic variable `name` in the default initial condition, asked of the algebraic
+term of the model. Defaults to zero.
+"""
+algebraic_default(term, name) = 0.0
+
+"""
+    closed_variables(term) -> collection of Symbol
+
+The algebraic variables declared by other terms whose rows the algebraic term `term` completes, as
+the chamber pressures of the 3D-0D tying. Defaults to none.
+"""
+closed_variables(term) = ()
+
+"""
+    algebraic_rate!(rate, term, dh, u, t)
+
+For every unknown of the algebraic term `term` whose rows read a rate, write `dₜu(u, t)` into `rate`.
+A time integrator recomputes the rate of the previous step with this and stores none. Defaults to
+no such unknown.
+"""
+algebraic_rate!(rate, term, dh, u, t) = rate
+
+"""
+    constraint_dofs(term, dh) -> Vector{Int}
+
+The algebraic dofs of `term` whose rows constrain the fields without reading a rate. Defaults to
+none.
+"""
+constraint_dofs(term, dh) = Int[]
+
+"""
+    constraint_rate_dofs(term, dh) -> Vector{Int}
+
+The algebraic dofs of the second multipliers of `term`, whose rows hold the time derivative of the
+constraints of [`constraint_dofs`](@ref), one per constraint and in that order. Defaults to none.
+"""
+constraint_rate_dofs(term, dh) = Int[]
+
+"""
+    algebraic_couplings(term, dh) -> collection of Ferrite coupling descriptors
+
+The matrix entries `term` writes outside the sparsity pattern of the cells, e.g. a `FacetCoupling`
+between a field and an algebraic variable. Defaults to none.
+"""
+algebraic_couplings(term, dh) = ()
+
 # A model's facet terms as a tuple. A single term may be given unwrapped, and a solver-side
 # annotation wrapping the collection is transparent here.
 _facet_model_tuple(facet_models::Tuple) = facet_models

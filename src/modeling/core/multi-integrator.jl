@@ -16,9 +16,23 @@ function _subintegrator_for_subdomain(subintegrators::Dict{<: String}, sdh::SubD
     return nothing
 end
 
-struct NonlinearMultiDomainIntegrator2 <: AbstractCondensedNonlinearIntegrator
+struct NonlinearMultiDomainIntegrator2{AM} <: AbstractCondensedNonlinearIntegrator
     subintegrators::Dict{<: String, <: AbstractNonlinearIntegrator}
+    # An algebraic term spans the whole `DofHandler`, so the router owns it and no subdomain does.
+    algebraic_model::AM
+    function NonlinearMultiDomainIntegrator2(subintegrators, algebraic_model)
+        for (name, subintegrator) in subintegrators
+            subintegrator.algebraic_model === nothing || error(
+                "The integrator of subdomain \"$name\" carries an algebraic term. Hand it to the " *
+                "multi-domain integrator instead.",
+            )
+        end
+        return new{typeof(algebraic_model)}(subintegrators, algebraic_model)
+    end
 end
+
+NonlinearMultiDomainIntegrator2(subintegrators) =
+    NonlinearMultiDomainIntegrator2(subintegrators, nothing)
 
 function FerriteOperators.setup_element_cache(
     integrator::NonlinearMultiDomainIntegrator2,
@@ -69,26 +83,25 @@ function FerriteOperators.setup_facet_item_cache(
     return FerriteOperators.setup_facet_item_cache(subintegrator, sdh)
 end
 
-# `algebraic_items` is declared once per integrator over the whole `DofHandler`, not per subdomain,
-# so there is no `sdh` to route on the way the hooks above do. FerriteOperators does not forward this
-# pair for its own multi-domain integrators either (`AnyMultiDomainIntegrator` in
-# `elements/domain_elements.jl`), so a subintegrator that wants item rows declares them the same way
-# on every subdomain it owns -- RSAFDQ's chamber tying does exactly that -- and any one subintegrator's
-# declaration already speaks for the whole handler. A subdomain that declares nothing forwards to the
-# framework default, `()`. This silently drops a declaration that is present on only SOME
-# subintegrators; nothing in this package does that today.
-function FerriteOperators.algebraic_items(
-    integrator::NonlinearMultiDomainIntegrator2,
-    dh::DofHandler,
+_facet_quadrature_rule(integrator::NonlinearMultiDomainIntegrator2, sdh::SubDofHandler) =
+    _facet_quadrature_rule(_subintegrator_for_subdomain(integrator.subintegrators, sdh), sdh)
+
+# Subdomains sharing a surface carry the same facet term, which declares its couplings once.
+_coupling_terms(integrator::NonlinearMultiDomainIntegrator2) = unique(
+    Any[
+        (term for subintegrator in values(integrator.subintegrators) for
+         term in _coupling_terms(subintegrator))...,
+        integrator.algebraic_model,
+    ],
 )
-    isempty(integrator.subintegrators) && return ()
-    return FerriteOperators.algebraic_items(first(values(integrator.subintegrators)), dh)
-end
+
+FerriteOperators.algebraic_items(integrator::NonlinearMultiDomainIntegrator2, dh::DofHandler) =
+    _algebraic_items(integrator.algebraic_model, dh)
 
 FerriteOperators.setup_algebraic_cache(
     integrator::NonlinearMultiDomainIntegrator2,
     dh::DofHandler,
-) = FerriteOperators.setup_algebraic_cache(first(values(integrator.subintegrators)), dh)
+) = FerriteOperators.setup_algebraic_cache(integrator.algebraic_model, dh)
 
 struct BilinearMultiIntegrator <: AbstractBilinearIntegrator
     subintegrators::Dict{<: String, <: AbstractBilinearIntegrator}

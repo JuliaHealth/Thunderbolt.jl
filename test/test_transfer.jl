@@ -202,3 +202,31 @@ end
         @test 0.01 < maximum(abs, λ .- λref) < 0.1 * 0.5 / 2 + 1e-10
     end
 end
+
+@testset "Parameter synchronizer" begin
+    u = collect(10.0:10.0:60.0)
+
+    @testset "Copy into a buffer" begin
+        buffer = zeros(2)
+        sync = ParameterSynchronizer(buffer, [5, 2], CopyTransfer())
+        Thunderbolt._synchronize_parameters!(u, nothing, sync)
+        @test buffer == [50.0, 20.0]
+    end
+
+    @testset "Copy into the parameters of the child" begin
+        child = (; p = zeros(4))
+        sync = ParameterSynchronizer(ChildParameters([3, 1]), [5, 2], CopyTransfer())
+        Thunderbolt._synchronize_parameters!(u, child, sync)
+        @test child.p == [20.0, 0.0, 50.0, 0.0]
+    end
+
+    @testset "Several synchronizers of one child" begin
+        a, b = zeros(1), zeros(1)
+        syncs = (
+            ParameterSynchronizer(a, [1], CopyTransfer()),
+            ParameterSynchronizer(b, [6], CopyTransfer()),
+        )
+        Thunderbolt._synchronize_parameters!(u, nothing, syncs)
+        @test (a, b) == ([10.0], [60.0])
+    end
+end

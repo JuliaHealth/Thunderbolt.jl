@@ -405,10 +405,43 @@ end
 # The cell model's `x`, one value per state point. The state points are the dof locations of the
 # transmembrane potential field, so this is `evaluate_coefficient_at_dof_locations` restricted to the
 # subdomain -- which also keeps it off any interface `SubDofHandler`, whose interpolation has no
-# reference coordinates to evaluate at.
-function _cell_coordinates(model, dh, φsym, cellset = nothing)
+# reference coordinates to evaluate at. `dofs` selects the state points of the subdomain.
+function _cell_coordinates(model, dh, φsym; cellset = nothing, dofs = nothing)
     cs = reaction_coordinate_system(model)
-    return cs === nothing ? nothing : evaluate_coefficient_at_dof_locations(cs, dh, φsym; cellset)
+    return cs === nothing ? nothing : _cell_input(cs, dh, φsym, cellset, dofs)
+end
+
+function _cell_input(coefficient, dh, φsym, cellset, dofs)
+    values = evaluate_coefficient_at_dof_locations(coefficient, dh, φsym; cellset)
+    return dofs === nothing ? values : view(values, dofs)
+end
+
+_cell_input(coefficients::NamedTuple, dh, φsym, cellset, dofs) =
+    PointData(map(c -> _cell_input(c, dh, φsym, cellset, dofs), coefficients))
+
+# Not evaluated but aliased, so that the cell sees the current values of the coefficient.
+function _cell_input(coefficient::DofFieldCoefficient, dh, φsym, cellset, dofs)
+    get_grid(coefficient.dh) === get_grid(dh) ||
+        error("A DofFieldCoefficient handed to a cell model has to live on the mesh of the model.")
+    field_name = only(Ferrite.getfieldnames(coefficient.dh))
+    coefficient_dofs = zeros(Int, ndofs(dh))
+    for sdh in dh.subdofhandlers
+        φsym ∈ sdh.field_names || continue
+        cellset === nothing || first(sdh.cellset) ∈ cellset || continue
+        coefficient_sdh =
+            coefficient.dh.subdofhandlers[coefficient.dh.cell_to_subdofhandler[first(sdh.cellset)]]
+        Ferrite.getfieldinterpolation(sdh, φsym) ==
+        Ferrite.getfieldinterpolation(coefficient_sdh, field_name) || error(
+            "A DofFieldCoefficient handed to a cell model needs the interpolation of $(repr(φsym)).",
+        )
+        dofrange = Ferrite.dof_range(sdh, φsym)
+        for cell in CellIterator(sdh)
+            coefficient_dofs[@view celldofs(cell)[dofrange]] .=
+                celldofsview(coefficient.dh, cellid(cell))
+        end
+    end
+    dofs === nothing || (coefficient_dofs = coefficient_dofs[dofs])
+    return view(coefficient.values, _contiguous_if_possible(coefficient_dofs))
 end
 
 """
@@ -554,8 +587,13 @@ function semidiscretize(
         substates = (offset+1):(offset+nstates*npoints)
         @debug "Mapping state range on $name to $substates from $(mindof:maxdof)"
 
-        xsub = _cell_coordinates(model, dh, φsym, getcellset(mesh, name))
-        xsub === nothing || (xsub = view(xsub, mindof:maxdof))
+        xsub = _cell_coordinates(
+            model,
+            dh,
+            φsym;
+            cellset = getcellset(mesh, name),
+            dofs = mindof:maxdof,
+        )
 
         # Create ode function for subdomain. Children of a `PointwiseMultiODEFunction` are point
         # blocked, and now say so themselves rather than leaving the parent to assume it.
@@ -600,6 +638,66 @@ function semidiscretize(
     )
 
     return semidiscrete_ode
+end
+
+function semidiscretize(
+    model::ElectromechanicsModel{<:ReactionDiffusionSplit{<:MonodomainModel}},
+    discretizations::NTuple{2, FiniteElementDiscretization},
+    meshes::NTuple{2, AbstractGrid},
+)
+    epfun = semidiscretize(model.electrophysiology, discretizations[1], meshes[1])
+    mechfun = semidiscretize(model.mechanics, discretizations[2], meshes[2])
+    functions = (epfun, mechfun)
+    ep_block = 1:solution_size(epfun)
+    blocks = (ep_block, last(ep_block) .+ (1:solution_size(mechfun)))
+    φsym = reaction_solution_symbol(model.electrophysiology.model)
+
+    exchanges = [
+        _exchange_synchronizer(target, source, functions, blocks, φsym) for
+        (target, source) in model.exchanges
+    ]
+    synchronizers = ntuple(2) do subproblem
+        syncs = Tuple(sync for (reader, sync) in exchanges if reader == subproblem)
+        isempty(syncs) ? OS.NoExternalSynchronization() : syncs
+    end
+    return GenericSplitFunction(functions, blocks, synchronizers)
+end
+
+# The subproblem reading `target`, paired with the synchronizer filling it. The cell models live at
+# the dofs of the transmembrane potential, which is why this field is the source of a cell state.
+function _exchange_synchronizer(
+    target::DofFieldCoefficient,
+    (name, state)::Tuple{Symbol, Symbol},
+    (epfun, mechfun),
+    (ep_block, mech_block),
+    φsym,
+)
+    operator = NodalIntergridInterpolation(
+        solution_variable(epfun, φsym).dh,
+        target.dh,
+        φsym,
+        only(Ferrite.getfieldnames(target.dh)),
+    )
+    indices = ep_block[solution_indices(epfun, name, state)]
+    return 2 => ParameterSynchronizer(target.values, indices, operator)
+end
+
+function _exchange_synchronizer(
+    target::DofFieldCoefficient,
+    source::FiberStretch,
+    (epfun, mechfun),
+    (ep_block, mech_block),
+    φsym,
+)
+    operator = FiberStretchTransfer(
+        mechfun.dh,
+        source.displacement_symbol,
+        source.microstructure,
+        target.dh,
+        only(Ferrite.getfieldnames(target.dh)),
+    )
+    indices = mech_block[fe_dof_range(mechfun)]
+    return 1 => ParameterSynchronizer(target.values, indices, operator)
 end
 
 """
@@ -657,11 +755,52 @@ function _add_algebraic_variables!(dh::DofHandler, names)
 end
 
 # Solid mechanics semidiscretize interface
-function semidiscretize(
+semidiscretize(
     model::QuasiStaticModel,
     discretization::FiniteElementDiscretization,
     mesh::AbstractGrid,
+) = _semidiscretize(model, discretization, mesh, nothing)
+
+semidiscretize(
+    model::ElastodynamicsModel,
+    discretization::FiniteElementDiscretization,
+    mesh::AbstractGrid,
+) = _semidiscretize(model, discretization, mesh, nothing)
+
+semidiscretize(
+    models::Dict{String, <: QuasiStaticModel},
+    discretization::FiniteElementDiscretization,
+    mesh::AbstractGrid,
+) = _semidiscretize(models, discretization, mesh, nothing)
+
+# The rows of the algebraic variables which the facet terms declare are completed by an algebraic
+# term, and by nothing else. A chamber row without it would enforce a vanishing chamber volume.
+function _check_algebraic_rows(declared, algebraic_model)
+    closed = closed_variables(algebraic_model)
+    unclosed = setdiff(declared, closed)
+    isempty(unclosed) || error(
+        "The facet terms of the model declare the algebraic variables $(unclosed), as a " *
+        "`Pressure3D0DVolumeCoupler` declares a chamber pressure, but no algebraic term closes " *
+        "their rows. Lower the coupled model, e.g. an `RSAFDQ2022Model`, and not its structural " *
+        "part.",
+    )
+    undeclared = setdiff(closed, declared)
+    isempty(undeclared) || error(
+        "The algebraic term closes the rows of $(undeclared), but the model has no tying facet term " *
+        "(`Pressure3D0DVolumeCoupler`) which declares them.",
+    )
+    return nothing
+end
+
+# `algebraic_model` is the term over the dofs which belong to no mesh entity. Its own algebraic
+# variables are numbered after the ones the facet terms declare.
+function _semidiscretize(
+    model::QuasiStaticModel,
+    discretization::FiniteElementDiscretization,
+    mesh::AbstractGrid,
+    algebraic_model,
 )
+    _check_algebraic_rows(algebraic_variables(model), algebraic_model)
     sym = model.displacement_symbol
     qrc = _get_quadrature_from_discretization(discretization, sym)
     fqrc = _get_facet_quadrature_from_discretization(discretization, sym)
@@ -669,10 +808,17 @@ function semidiscretize(
     name = single_subdomain_or_error(get_grid(dh))
     add_subdomain!(dh, name, _approximation_descriptors(discretization, model))
     _add_algebraic_variables!(dh, algebraic_variables(model))
+    _add_algebraic_variables!(dh, algebraic_variables(algebraic_model))
     close!(dh)
 
-    integrator =
-        NonlinearIntegrator(model, model.facet_models, get_field_variable_names(model), qrc, fqrc)
+    integrator = NonlinearIntegrator(
+        model,
+        model.facet_models,
+        algebraic_model,
+        get_field_variable_names(model),
+        qrc,
+        fqrc,
+    )
     lvh = _setup_internal_variable_handler(integrator, dh)
 
     ch = ConstraintHandler(dh)
@@ -685,10 +831,11 @@ function semidiscretize(
     return semidiscrete_problem
 end
 
-function semidiscretize(
+function _semidiscretize(
     model::ElastodynamicsModel,
     discretization::FiniteElementDiscretization,
     mesh::AbstractGrid,
+    algebraic_model,
 )
     sym = model.displacement_symbol
     _reject_velocity_constraints(discretization, model.velocity_symbol)
@@ -697,10 +844,11 @@ function semidiscretize(
     # model is lowered rather than the path reimplemented: element caches, material routines and the
     # condensation of quadrature point local internal variables are reused unchanged. What is
     # genuinely new is the mass term next to it.
-    quasistaticform = semidiscretize(
+    quasistaticform = _semidiscretize(
         QuasiStaticModel(sym, model.material_model, model.facet_models),
         discretization,
         mesh,
+        algebraic_model,
     )
 
     # The mass integrand `ρ Nᵢ⋅Nⱼ` is of degree `2p` per direction, where the stiffness terms carrying
@@ -768,13 +916,10 @@ function _elastodynamics_function(
     ipc = _get_interpolation_from_discretization(discretization, sym)
     _assert_shared_interpolation(discretization, sym, vsym, ipc)
 
-    # The state carries the two fields and nothing else, so an unknown that belongs to no mesh entity
-    # has no place in it and the two vectors would silently differ in length.
-    _has_algebraic_variables(quasistaticform.dh) && error(
-        "Elastodynamics does not support a model whose facet terms declare algebraic variables " *
-        "(got $(quasistaticform.dh.algebraic_names)). The state vector carries the displacement " *
-        "and the velocity field, with no room for an unknown outside the mesh.",
-    )
+    # The state carries the algebraic variables of the structural problem next to the two fields.
+    # They have no velocity.
+    structural_dh = quasistaticform.dh
+    algebraic_names = _has_algebraic_variables(structural_dh) ? structural_dh.algebraic_names : ()
 
     dh = DofHandler(mesh)
     for name in names
@@ -784,6 +929,7 @@ function _elastodynamics_function(
             [ApproximationDescriptor(sym, ipc), ApproximationDescriptor(vsym, ipc)],
         )
     end
+    _add_algebraic_variables!(dh, algebraic_names)
     close!(dh)
 
     ch = ConstraintHandler(dh)
@@ -792,11 +938,12 @@ function _elastodynamics_function(
 
     lvh = _rebase_internal_variable_handler(quasistaticform.lvh, quasistaticform.dh, dh)
 
+    algebraic_mapping = Int[dof for name in algebraic_names for dof in algebraic_dofs(dh, name)]
     state_mapping = SolutionVectorMapping(
-        field_dof_mapping(quasistaticform.dh, sym, dh, sym),
-        internal_variable_mapping(quasistaticform.dh, quasistaticform.lvh, dh, lvh),
+        vcat(field_dof_mapping(structural_dh, sym, dh, sym), algebraic_mapping),
+        internal_variable_mapping(structural_dh, quasistaticform.lvh, dh, lvh),
     )
-    velocity_dofs = field_dof_mapping(quasistaticform.dh, sym, dh, vsym)
+    velocity_dofs = field_dof_mapping(structural_dh, sym, dh, vsym)
 
     _assert_constraints_transfer(quasistaticform.ch, ch, state_mapping)
 
@@ -867,16 +1014,23 @@ The structural sub-problem is the multi-subdomain quasi-static one, so materials
 internal variable models sit side by side exactly as they do without inertia. The mass term becomes a
 [`BilinearMultiIntegrator`](@ref) so that each subdomain contributes its own `ρ`.
 """
-function semidiscretize(
+semidiscretize(
     models::Dict{String, <: ElastodynamicsModel},
     discretization::FiniteElementDiscretization,
     mesh::AbstractGrid,
+) = _semidiscretize(models, discretization, mesh, nothing)
+
+function _semidiscretize(
+    models::Dict{String, <: ElastodynamicsModel},
+    discretization::FiniteElementDiscretization,
+    mesh::AbstractGrid,
+    algebraic_model,
 )
     sym = structural_displacement_symbol(models)
     vsym = _shared_symbol_or_error(models, model -> model.velocity_symbol, "velocity")
     _reject_velocity_constraints(discretization, vsym)
 
-    quasistaticform = semidiscretize(
+    quasistaticform = _semidiscretize(
         Dict{String, QuasiStaticModel}(
             name => QuasiStaticModel(
                 model.displacement_symbol,
@@ -886,6 +1040,7 @@ function semidiscretize(
         ),
         discretization,
         mesh,
+        algebraic_model,
     )
 
     mass_term = BilinearMultiIntegrator(
@@ -937,13 +1092,15 @@ function _shared_algebraic_variables_or_error(models::Dict{String})
     return first(declarations)
 end
 
-function semidiscretize(
+function _semidiscretize(
     models::Dict{String, <: QuasiStaticModel},
     discretization::FiniteElementDiscretization,
     mesh::AbstractGrid,
+    algebraic_model,
 )
     _check_model_subdomains_disjoint(mesh, collect(keys(models)))
     shared_algebraic_variables = _shared_algebraic_variables_or_error(models)
+    _check_algebraic_rows(shared_algebraic_variables, algebraic_model)
 
     dh = DofHandler(mesh)
     integrators = Dict{String, NonlinearIntegrator}()
@@ -973,22 +1130,19 @@ function semidiscretize(
         )
     end
     _add_algebraic_variables!(dh, shared_algebraic_variables)
+    _add_algebraic_variables!(dh, algebraic_variables(algebraic_model))
     close!(dh)
 
-    lvh = _setup_internal_variable_handler(NonlinearMultiDomainIntegrator2(integrators), dh)
+    integrator = NonlinearMultiDomainIntegrator2(integrators, algebraic_model)
+    lvh = _setup_internal_variable_handler(integrator, dh)
 
     ch = ConstraintHandler(dh)
     _add_dirichlet_conditions!(ch, discretization.dbcs)
     # FIXME add affine constraints due to AMR
     close!(ch)
 
-    semidiscrete_problem = QuasiStaticFunction(
-        dh,
-        ch,
-        lvh,
-        NonlinearMultiDomainIntegrator2(integrators),
-        discretization.assembly_strategy,
-    )
+    semidiscrete_problem =
+        QuasiStaticFunction(dh, ch, lvh, integrator, discretization.assembly_strategy)
 
     return semidiscrete_problem
 end

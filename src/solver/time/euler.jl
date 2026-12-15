@@ -326,11 +326,16 @@ function _annotate_with_local_solver_cache(integrator::NonlinearIntegrator, loca
         LocalSolverCacheAnnotation(volume_model, local_solver_cache),
         # The inner model is volume only per construction, so facets have no local solve.
         LocalSolverCacheAnnotation(facet_model, nothing),
+        integrator.algebraic_model,
         integrator.syms,
         integrator.qrc,
         integrator.fqrc,
     )
 end
+
+# A solver without a local solver has no cache for any subdomain.
+_subdomain_cache(::Nothing, i) = nothing
+_subdomain_cache(local_solver_caches, i) = local_solver_caches[i]
 
 function _annotate_with_local_solver_cache(
     integrator::NonlinearMultiDomainIntegrator2,
@@ -338,9 +343,12 @@ function _annotate_with_local_solver_cache(
 )
     return NonlinearMultiDomainIntegrator2(
         Dict(
-            name => _annotate_with_local_solver_cache(subintegrator, local_solver_cache[i]) for
-            (i, (name, subintegrator)) in enumerate(integrator.subintegrators)
+            name => _annotate_with_local_solver_cache(
+                subintegrator,
+                _subdomain_cache(local_solver_cache, i),
+            ) for (i, (name, subintegrator)) in enumerate(integrator.subintegrators)
         ),
+        integrator.algebraic_model,
     )
 end
 
@@ -368,7 +376,7 @@ setup_local_solver_cache(f::ElastodynamicsFunction, solver::MultiLevelNewtonRaph
 # of the step, so only the local solver cache has to be woven into the integrator here.
 setup_stage_operator(f::QuasiStaticFunction, solver::BackwardEulerSolver, local_solver_cache, t₀) =
     setup_operator(
-        get_strategy(f),
+        _stage_strategy(get_strategy(f), f.integrator, f.dh, getch(f), solver),
         _annotate_with_local_solver_cache(f.integrator, local_solver_cache),
         f.dh;
         slots = THUNDERBOLT_STAGE_SLOTS,
@@ -391,6 +399,7 @@ stage: it is the annotated one, carrying the local solver cache down to the elem
 )
     local_solver_cache = setup_local_solver_cache(f, solver.inner_solver)
     op = setup_stage_operator(f, solver, local_solver_cache, t₀)
+    check_initial_condition(f.integrator.algebraic_model, op, uprev)
 
     # Placeholder parameters of the same type the step function writes, so that the field stays
     # concretely typed across the first assignment.

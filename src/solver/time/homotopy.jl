@@ -80,6 +80,23 @@ _check_facet_model_is_rate_free(bc::AbstractViscousWeakBoundaryCondition) = erro
     "(`RobinBC`, `NormalSpringBC`) resists the displacement and is accepted here.",
 )
 
+"""
+    check_algebraic_term_is_rate_free(f)
+
+Reject an algebraic term which reads a rate, e.g. the circuit of a monolithic 3D-0D problem. The
+counterpart of [`check_internal_variables_are_rate_free`](@ref) for the rows outside the mesh.
+"""
+check_algebraic_term_is_rate_free(f) = nothing
+check_algebraic_term_is_rate_free(f::QuasiStaticFunction) =
+    _check_algebraic_term_is_rate_free(get_volume_integrator(f).algebraic_model)
+
+_check_algebraic_term_is_rate_free(term) = nothing
+_check_algebraic_term_is_rate_free(term::LumpedCirculationTerm) = error(
+    "A `LumpedCirculationTerm` integrates the states of its circuit in time, which " *
+    "`HomotopyPathSolver` cannot do: continuation supplies neither a previous solution nor a " *
+    "timestep. Use `BackwardEulerSolver`, or split the model with `RSAFDQ2022Split`.",
+)
+
 function _check_model_is_rate_free(model)
     evolution = internal_variable_evolution(model.material_model)
     is_rate_free(evolution) && return nothing
@@ -111,7 +128,7 @@ setup_stage_operator(
     local_solver_cache,
     t₀,
 ) = setup_operator(
-    get_strategy(f),
+    _stage_strategy(get_strategy(f), get_volume_integrator(f), f.dh, getch(f), solver),
     _annotate_with_local_solver_cache(get_volume_integrator(f), local_solver_cache),
     f.dh;
     slots = THUNDERBOLT_STAGE_SLOTS,
@@ -137,9 +154,7 @@ setup_stage_operator(
 )
 
 # Continuation is load stepping: there is no timestep and no rate to reconstruct, so the context
-# carries the pseudo-time alone and the scheme matrix is the plain `∂F/∂u`. `f` selects the
-# parameter bag: most functions need none, but e.g. `RSAFDQ20223DFunction` overrides this to carry
-# the solver-supplied chamber reference volumes (see `rsafdq2022.jl`).
+# carries the pseudo-time alone and the scheme matrix is the plain `∂F/∂u`.
 _homotopy_stage_evaluation(f, t) = StageEvaluation(;
     ctx       = TimeIntegrationContext(t, zero(t), zero(t)),
     condensed = _homotopy_condenses(f),
@@ -160,6 +175,7 @@ function setup_solver_cache(
 )
     check_internal_variables_are_rate_free(f)
     check_weak_boundary_conditions_are_rate_free(f)
+    check_algebraic_term_is_rate_free(f)
     # The stage carries the operator, so it is built before the solver cache that works on it. A
     # continuation offers neither a previous solution nor a timestep, so its context is the bare
     # pseudo-time; `_homotopy_stage_evaluation` decides what else `f` needs in `p`.

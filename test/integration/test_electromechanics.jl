@@ -11,6 +11,8 @@ function electromechanical_bar(; Gₛ)
     ep_mesh = generate_mesh(Tetrahedron, (40, 4, 4), corners...)
     mech_mesh = generate_mesh(Hexahedron, (10, 2, 2), corners...)
 
+    stretch = DofFieldCoefficient(ep_mesh, :λ => LagrangeCollection{1}())
+    fill!(stretch.values, 1.0)
     cell_model = Thunderbolt.StretchActivatedAlievPanfilovModel(;
         Gₛ,
         ap = Thunderbolt.AlievPanfilovModel(a = 0.15),
@@ -22,21 +24,19 @@ function electromechanical_bar(; Gₛ)
         ),
         [SVector((0.0, 2.1))],
     )
-    ep_model = MonodomainModel(
-        ConstantCoefficient(1.0),
-        ConstantCoefficient(1.0),
-        ConstantCoefficient(SymmetricTensor{2, 3}((0.1, 0.0, 0.0, 0.02, 0.0, 0.02))),
-        stimulus,
-        cell_model,
-        ConstantCoefficient(1.0),
-        :φₘ,
-        :s,
+    ep_model = ReactionDiffusionSplit(
+        MonodomainModel(
+            ConstantCoefficient(1.0),
+            ConstantCoefficient(1.0),
+            ConstantCoefficient(SymmetricTensor{2, 3}((0.1, 0.0, 0.0, 0.02, 0.0, 0.02))),
+            stimulus,
+            cell_model,
+            (; λ = stretch),
+            :φₘ,
+            :s,
+        ),
     )
-    epfun = semidiscretize(
-        ReactionDiffusionSplit(ep_model),
-        FiniteElementDiscretization(Dict(:φₘ => LagrangeCollection{1}())),
-        ep_mesh,
-    )
+    ep_discretization = FiniteElementDiscretization(Dict(:φₘ => LagrangeCollection{1}()))
 
     calcium = DofFieldCoefficient(mech_mesh, :Ca => LagrangeCollection{1}())
     microstructure = ConstantCoefficient(
@@ -52,34 +52,19 @@ function electromechanical_bar(; Gₛ)
         ),
     )
     clamp(set) = Dirichlet(:d, getfacetset(mech_mesh, set), (x, t) -> zero(x), [1, 2, 3])
-    mechfun = semidiscretize(
-        mech_model,
-        FiniteElementDiscretization(
-            Dict(:d => LagrangeCollection{1}()^3);
-            dbcs = [clamp("left"), clamp("right")],
-        ),
-        mech_mesh,
+    mech_discretization = FiniteElementDiscretization(
+        Dict(:d => LagrangeCollection{1}()^3);
+        dbcs = [clamp("left"), clamp("right")],
     )
 
-    heatfun, cellfun = epfun.functions
-    stretch = cellfun.x
-    ep_block = 1:solution_size(epfun)
-    mech_block = last(ep_block) .+ (1:solution_size(mechfun))
-    stretch_synchronizer = ParameterSynchronizer(
-        stretch,
-        mech_block[solution_variable(mechfun, :d).dofs],
-        FiberStretchTransfer(mechfun.dh, :d, microstructure, heatfun.dh, :φₘ),
+    model = ElectromechanicsModel(
+        ep_model,
+        mech_model,
+        (stretch => FiberStretch(:d, microstructure), calcium => (:s, :Ca)),
     )
-    calcium_synchronizer = ParameterSynchronizer(
-        calcium.values,
-        ep_block[solution_indices(epfun, :s, :Ca)],
-        NodalIntergridInterpolation(heatfun.dh, calcium.dh, :φₘ, :Ca),
-    )
-    coupledfun = GenericSplitFunction(
-        (epfun, mechfun),
-        (ep_block, mech_block),
-        (stretch_synchronizer, calcium_synchronizer),
-    )
+    coupledfun =
+        semidiscretize(model, (ep_discretization, mech_discretization), (ep_mesh, mech_mesh))
+    epfun = semidiscretize(ep_model, ep_discretization, ep_mesh)
     return (; coupledfun, epfun, stretch, calcium)
 end
 
@@ -112,6 +97,13 @@ end
     @test uncoupled.integrator.sol.retcode == Thunderbolt.SciMLBase.ReturnCode.Success
     @test coupled.integrator.sol.retcode == Thunderbolt.SciMLBase.ReturnCode.Success
 
+    @testset "Solution layout" begin
+        (; coupledfun, epfun) = uncoupled
+        @test Set(solution_variable_names(coupledfun)) == Set([:φₘ, :s, :d])
+        @test solution_indices(coupledfun, :φₘ) == solution_indices(epfun, :φₘ)
+        @test first(solution_indices(coupledfun, :d)) == solution_size(epfun) + 1
+    end
+
     @testset "Excitation-contraction coupling" begin
         (; coupledfun, calcium, u) = uncoupled
         ca_ep = u[solution_indices(coupledfun, :s, :Ca)]
@@ -126,8 +118,8 @@ end
 
     @testset "Mechano-electric feedback" begin
         # Clamped at both ends, the active part of the bar shortens and stretches the passive part.
-        @test minimum(coupled.stretch) < 0.95
-        @test maximum(coupled.stretch) > 1.05
+        @test minimum(coupled.stretch.values) < 0.95
+        @test maximum(coupled.stretch.values) > 1.05
 
         φ₀ = getvariable(uncoupled.u, uncoupled.coupledfun, :φₘ)
         φ₁ = getvariable(coupled.u, coupled.coupledfun, :φₘ)

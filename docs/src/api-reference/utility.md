@@ -45,6 +45,8 @@ NodalIntergridInterpolation
 FiberStretchTransfer
 Thunderbolt.transfer!
 ParameterSynchronizer
+ChildParameters
+CopyTransfer
 ```
 
 ## Postprocessing

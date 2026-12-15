@@ -189,9 +189,10 @@ struct LocalStateVariable{M, P <: StatePointSet, X} <: SolutionVariable
 end
 
 """
-    GlobalVariable(name, index)
+    GlobalVariable(name, index, default = 0.0)
 
 A single scalar unknown that is not attached to the mesh -- a chamber pressure, a lumped circuit state.
+`default` is its value in the default initial condition.
 
 The name is not constrained to be a `Symbol`: a ModelingToolkit-backed circuit names its states with
 `Num`s, and the coupling already carries those names untyped.
@@ -199,13 +200,21 @@ The name is not constrained to be a `Symbol`: a ModelingToolkit-backed circuit n
 struct GlobalVariable{N} <: SolutionVariable
     name::N
     index::Int
+    default::Float64
 end
+
+GlobalVariable(name, index) = GlobalVariable(name, index, 0.0)
 
 # --- indices -----------------------------------------------------------------------------------------
 
 # A `DofHandler` carrying algebraic variables has dofs that belong to no spatial field, so "a single
 # field" no longer means "every dof".
 _has_algebraic_variables(dh) = hasproperty(dh, :algebraic_names) && !isempty(dh.algebraic_names)
+
+# Ferrite numbers the algebraic dofs after every dof on the mesh.
+_num_algebraic_dofs(dh) =
+    _has_algebraic_variables(dh) ?
+    sum(name -> length(algebraic_dofs(dh, name)), dh.algebraic_names) : 0
 
 """
     variable_indices(v) -> AbstractVector{Int}
@@ -260,7 +269,7 @@ Re-express `v`, whose positions are local to some sub-function, against the pare
 level composes correctly through arbitrarily nested splits.
 """
 translate(v::FieldVariable, indices) = FieldVariable(v.name, v.dh, indices[v.dofs])
-translate(v::GlobalVariable, indices) = GlobalVariable(v.name, indices[v.index])
+translate(v::GlobalVariable, indices) = GlobalVariable(v.name, indices[v.index], v.default)
 
 function translate(v::LocalStateVariable, indices)
     # A point set is described by offsets and strides, so it can only be rebased by a shift. Every

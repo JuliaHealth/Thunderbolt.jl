@@ -34,6 +34,13 @@ using BlockArrays
     sol = solve!(linsolve)
 
     @test A\b ≈ sol.u
+
+    # Unknowns of the second block which the first block does not see, as the states of a circuit
+    # next to the chamber pressures: their columns of A₁₂ vanish and the (2,2) block does not.
+    A[Block(1), Block(2)][:, 2:3] .= 0.0
+    prob = LinearProblem(A, b; u0 = zeros(s1+s2))
+    sol = solve!(init(prob, alg))
+    @test A\b ≈ sol.u
 end
 
 @testset "NullFunction stage operator" begin

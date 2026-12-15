@@ -84,33 +84,31 @@ stimulation_protocol = Thunderbolt.AnalyticalTransmembraneStimulationProtocol(
 );
 # The sixth argument of the monodomain model is what the cell model is handed as its `x`.
 # In the other tutorials this is a coordinate.
-# The cell model used here expects the fiber stretch instead, which is 1 as long as nothing is
-# deformed.
-ep_model = MonodomainModel(
-    ConstantCoefficient(1.0),
-    ConstantCoefficient(1.0),
-    ConstantCoefficient(SymmetricTensor{2, 3}((0.1, 0.0, 0.0, 0.02, 0.0, 0.02))),
-    stimulation_protocol,
-    cell_model,
-    ConstantCoefficient(1.0),
-    :φₘ,
-    :s,
-)
-epfun = semidiscretize(
-    ReactionDiffusionSplit(ep_model),
-    FiniteElementDiscretization(Dict(:φₘ => LagrangeCollection{1}())),
-    ep_mesh,
+# In general it is a named tuple of coefficients, and the cell model used here reads the fiber
+# stretch from it as `x.λ`.
+# The stretch will change during the simulation.
+# We therefore use a coefficient which interpolates a nodal field and whose values can be
+# overwritten.
+# As long as nothing is deformed the stretch is 1.
+stretch = DofFieldCoefficient(ep_mesh, :λ => LagrangeCollection{1}())
+fill!(stretch.values, 1.0);
+ep_model = ReactionDiffusionSplit(
+    MonodomainModel(
+        ConstantCoefficient(1.0),
+        ConstantCoefficient(1.0),
+        ConstantCoefficient(SymmetricTensor{2, 3}((0.1, 0.0, 0.0, 0.02, 0.0, 0.02))),
+        stimulation_protocol,
+        cell_model,
+        (; λ = stretch),
+        :φₘ,
+        :s,
+    ),
 );
-# The result is already a split function with a diffusion part and a pointwise reaction part.
-heatfun, cellfun = epfun.functions;
-# The reaction part holds the evaluated `x` with one entry per cell model instance.
-# This is the buffer which we will fill with the fiber stretch during the simulation.
-stretch = cellfun.x;
+ep_discretization = FiniteElementDiscretization(Dict(:φₘ => LagrangeCollection{1}()));
 
 # ### Mechanics
-# The active stress needs the calcium concentration on the mechanical mesh.
-# For this we use a coefficient which interpolates a nodal field and whose values can be overwritten
-# during the simulation.
+# The active stress needs the calcium concentration on the mechanical mesh, for which we use the
+# same kind of coefficient.
 calcium = DofFieldCoefficient(mech_mesh, :Ca => LagrangeCollection{1}());
 
 # The remaining setup follows the [first mechanics tutorial](@ref mechanics-tutorial_simple-active-stress).
@@ -129,55 +127,33 @@ mech_model = QuasiStaticModel(
 # When the wave enters from the left, the active part of the bar shortens and stretches the part
 # which is still at rest, which is the situation where the stretch activated current matters.
 clamp(facetset) = Dirichlet(:d, getfacetset(mech_mesh, facetset), (x, t) -> zero(x), [1, 2, 3])
-mechfun = semidiscretize(
-    mech_model,
-    FiniteElementDiscretization(
-        Dict(:d => LagrangeCollection{1}()^3);
-        dbcs = [clamp("left"), clamp("right")],
-    ),
-    mech_mesh,
+mech_discretization = FiniteElementDiscretization(
+    Dict(:d => LagrangeCollection{1}()^3);
+    dbcs = [clamp("left"), clamp("right")],
 );
 
 # ### Coupling
-# We now have two semidiscrete problems, which do not know of each other.
-# The coupled solution vector simply holds the unknowns of the electrophysiology followed by the
-# unknowns of the mechanics.
-ep_block = 1:solution_size(epfun)
-mech_block = last(ep_block) .+ (1:solution_size(mechfun));
-
-# What is missing is the exchange of data between the two problems.
-# In an operator splitting scheme this happens right before a subproblem is advanced in time, by a
-# synchronizer attached to this subproblem.
-# A [`ParameterSynchronizer`](@ref) consists of three parts: The buffer to fill, the part of the
-# solution vector to read from, and a transfer operator between the two.
-#
-# For the mechano-electric feedback the buffer is the stretch of the cell models, the source is the
-# displacement field, and [`FiberStretchTransfer`](@ref) computes the fiber stretch on the
-# mechanical mesh and interpolates it to the nodes of the electrophysiology mesh.
-stretch_synchronizer = ParameterSynchronizer(
-    stretch,
-    mech_block[solution_variable(mechfun, :d).dofs],
-    FiberStretchTransfer(mechfun.dh, :d, microstructure, heatfun.dh, :φₘ),
+# We now have two models which do not know of each other.
+# What is missing is the exchange of data between them.
+# Each exchange names the coefficient to fill and where its values come from.
+# For the mechano-electric feedback the stretch is filled with the fiber stretch of the displacement
+# field.
+# For the excitation-contraction coupling the calcium coefficient is filled with the state `:Ca` of
+# the cell models.
+model = ElectromechanicsModel(
+    ep_model,
+    mech_model,
+    (stretch => FiberStretch(:d, microstructure), calcium => (:s, :Ca)),
 );
-# For the excitation-contraction coupling the buffer holds the nodal values of the calcium
-# coefficient, the source is the calcium state of the cell models, and
-# [`NodalIntergridInterpolation`](@ref) interpolates between the meshes.
-# The cell models are located at the nodes of the transmembrane potential field, which is why this
-# field is named as the source.
-calcium_synchronizer = ParameterSynchronizer(
-    calcium.values,
-    ep_block[solution_indices(epfun, :s, :Ca)],
-    NodalIntergridInterpolation(heatfun.dh, calcium.dh, :φₘ, :Ca),
-);
-
-# The coupled problem is again a split function.
-# Each subproblem is listed together with its block of the solution vector and the synchronizer
-# which is called before it is advanced.
-coupledfun = GenericSplitFunction(
-    (epfun, mechfun),
-    (ep_block, mech_block),
-    (stretch_synchronizer, calcium_synchronizer),
-);
+# The coupled model is discretized with one discretization and one mesh per subproblem.
+# The result is a split function with the electrophysiology as first and the mechanics as second
+# subproblem.
+# The electrophysiology is itself a split function with a diffusion part and a pointwise reaction
+# part.
+# In an operator splitting scheme the exchange happens right before a subproblem is advanced in
+# time, including the interpolation between the two meshes.
+coupledfun =
+    semidiscretize(model, (ep_discretization, mech_discretization), (ep_mesh, mech_mesh));
 
 # ### Time integration
 # The solver mirrors the structure of the split function.
@@ -216,7 +192,7 @@ d = solution_variable(coupledfun, :d)
 for (u, t) in TimeChoiceIterator(integrator, tspan[1]:dtvis:tspan[2])
     store_timestep!(io_ep, t, ep_mesh) do file
         Thunderbolt.store_timestep_field!(file, t, u, φₘ)
-        Thunderbolt.store_timestep_field!(file, t, heatfun.dh, stretch, :φₘ, "λ")
+        Thunderbolt.store_timestep_field!(file, t, stretch.dh, stretch.values, :λ)
     end
     store_timestep!(io_mech, t, mech_mesh) do file
         Thunderbolt.store_timestep_field!(file, t, u, d)

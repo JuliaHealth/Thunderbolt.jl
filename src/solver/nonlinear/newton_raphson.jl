@@ -256,8 +256,7 @@ which nine are known from experiment contributes exactly one entry to `p`, so ca
 problem rather than a 10D one. The known nine stay in the model struct. Time and history are `ctx`
 and `slots` and never belong here.
 
-A stage with nothing to optimize leaves `p` at `nothing`, which is the common case;
-`RSAFDQ20223DFunction` is the exception, passing the solver-supplied chamber reference volumes.
+A stage with nothing to optimize leaves `p` at `nothing`, which is the common case.
 """
 function nlsolve!(
     u::AbstractVector{T},

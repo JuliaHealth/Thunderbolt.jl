@@ -6,16 +6,22 @@ Represents the integrand a the nonlinear form over some function space.
 struct NonlinearIntegrator{
     VM,
     FM,
+    AM,
     SYMS <: Base.AbstractVecOrTuple{Symbol},
     QRC <: Union{<:QuadratureRuleCollection, Nothing},
     FQRC <: Union{<:FacetQuadratureRuleCollection, Nothing},
 } <: AbstractCondensedNonlinearIntegrator
     volume_model::VM
     facet_model::FM
+    # The term over the dofs which belong to no mesh entity, or `nothing`.
+    algebraic_model::AM
     syms::SYMS  # The symbols for all unknowns in the submodels.
     qrc::QRC
     fqrc::FQRC
 end
+
+NonlinearIntegrator(volume_model, facet_model, syms, qrc, fqrc) =
+    NonlinearIntegrator(volume_model, facet_model, nothing, syms, qrc, fqrc)
 
 function setup_element_cache(i::NonlinearIntegrator, sdh::SubDofHandler)
     return setup_element_cache(i.volume_model, getquadraturerule(i.qrc, sdh), sdh)
@@ -36,8 +42,8 @@ get_number_of_internal_dofs_per_element(
 The facet terms of `integrator`, in declaration order.
 
 Every facet term is a facet-item term: it declares the facets it acts on and assembles as its own
-work item. Everything the integrator declares beyond the cell sweep — facet-item global dofs, facet
-items, algebraic items — is derived from these.
+work item. The facet-item global dofs and the facet items the integrator declares are derived from
+these.
 """
 _facet_item_models(integrator::NonlinearIntegrator) = _facet_model_tuple(integrator.facet_model)
 
@@ -87,28 +93,20 @@ function FerriteOperators.setup_facet_item_cache(
     )
 end
 
-# One item per declaring model, in declaration order -- the same order `facet_item_global_dofs` above
-# puts them in the local system's tail, so the two agree without a shared lookup. `algebraic_items` is declared
-# once per `DofHandler` rather than per subdomain, so the dofs it names do not depend on which
-# subdomain's copy of the integrator answers.
-FerriteOperators.algebraic_items(integrator::NonlinearIntegrator, dh::DofHandler) = Vector{Int}[
-    item for model in _facet_item_models(integrator) for
-    item in FerriteOperators.algebraic_items(model, dh)
-]
+_facet_quadrature_rule(integrator::NonlinearIntegrator, sdh::SubDofHandler) =
+    getquadraturerule(integrator.fqrc, sdh)
 
-function FerriteOperators.setup_algebraic_cache(integrator::NonlinearIntegrator, dh::DofHandler)
-    caches = unique(
-        typeof,
-        [
-            FerriteOperators.setup_algebraic_cache(model, dh) for
-            model in _facet_item_models(integrator) if
-            !isempty(FerriteOperators.algebraic_items(model, dh))
-        ],
-    )
-    length(caches) == 1 || error(
-        "FerriteOperators admits one algebraic cache per `DofHandler`, but the facet models of " *
-        "this integrator ask for $(length(caches)) ($(join(typeof.(caches), ", "))). One cache " *
-        "has to serve every declared item; which item a kernel stands on arrives as `args.item`.",
-    )
-    return only(caches)
-end
+# Every term which may declare `algebraic_couplings`.
+_coupling_terms(integrator::NonlinearIntegrator) =
+    (_facet_item_models(integrator)..., integrator.algebraic_model)
+
+# FerriteOperators admits one algebraic declaration per operator, so one term owns every row which
+# lives on no mesh entity.
+_algebraic_items(::Nothing, dh) = ()
+_algebraic_items(term, dh) = FerriteOperators.algebraic_items(term, dh)
+
+FerriteOperators.algebraic_items(integrator::NonlinearIntegrator, dh::DofHandler) =
+    _algebraic_items(integrator.algebraic_model, dh)
+
+FerriteOperators.setup_algebraic_cache(integrator::NonlinearIntegrator, dh::DofHandler) =
+    FerriteOperators.setup_algebraic_cache(integrator.algebraic_model, dh)

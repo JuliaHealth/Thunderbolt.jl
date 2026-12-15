@@ -189,10 +189,22 @@ Thunderbolt.AbstractCoupler
 ```@docs
 LumpedFluidSolidCoupler
 Pressure3D0DVolumeCoupler
+PrescribedChamberVolumes
+LumpedCirculationTerm
 ChamberVolumeCoupling
 Thunderbolt.volume_integral
+Thunderbolt.volume_rate_integral
+Thunderbolt.flow_multiplier_symbol
 RSAFDQ2022Split
+RSAFDQ2022FlowConstrained
 RSAFDQ2022Model
 chamber_volume
 ChamberVolumeFunctional
+```
+
+### Electromechanics
+
+```@docs
+ElectromechanicsModel
+FiberStretch
 ```

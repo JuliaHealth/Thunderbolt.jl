@@ -214,6 +214,61 @@ end
         @test decay[3] < decay[2] < decay[1] - 0.05
     end
 
+    @testset "Generalized-α" begin
+        # Free vibration of the bar, about two thirds of a period.
+        function swing(solver, Δt; adaptive = false, kwargs...)
+            f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
+            problem = ElastodynamicsProblem(
+                f,
+                zeros(solution_size(f)),
+                bending_velocity(f, 0.2),
+                (0.0, 0.48),
+            )
+            integrator = init(problem, solver; dt = Δt, adaptive, verbose = false, kwargs...)
+            solve!(integrator)
+            @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+            return integrator
+        end
+
+        @testset "without damping it is the average acceleration rule" begin
+            undamped = swing(GeneralizedAlphaSolver(; ρ∞ = 1.0), 0.02)
+            newmark = swing(NewmarkSolver(), 0.02)
+            @test undamped.u ≈ newmark.u rtol = 1e-8
+            @test acceleration(undamped) ≈ acceleration(newmark) rtol = 1e-6
+        end
+
+        @testset "second order with damping" begin
+            # The setup of "Convergence order in time", whose steps resolve the modes of the mesh.
+            tend, Δt₀ = 0.02, 0.02 / 4
+            v0 = bending_velocity(elastodynamic_bar(), 20.0)
+            function run(solver, Δt)
+                f = elastodynamic_bar()
+                problem = ElastodynamicsProblem(f, zeros(solution_size(f)), v0, (0.0, tend))
+                integrator = init(problem, solver; dt = Δt, adaptive = false, verbose = false)
+                solve!(integrator)
+                return copy(integrator.u)
+            end
+            reference = run(NewmarkSolver(), Δt₀ / 64)
+            errors =
+                [norm(run(GeneralizedAlphaSolver(; ρ∞ = 0.5), Δt₀ / r) - reference) for r in (2, 4)]
+            @test log2(errors[1] / errors[2]) ≈ 2.0 atol = 0.15
+        end
+
+        @testset "a smaller ρ∞ dissipates more" begin
+            # The step does not resolve the fast modes of the mesh, which dominate the acceleration.
+            a = map((1.0, 0.8, 0.5)) do ρ∞
+                norm(acceleration(swing(GeneralizedAlphaSolver(; ρ∞), 0.02)))
+            end
+            @test a[3] < a[2] < a[1]
+        end
+
+        @testset "the step size is fixed" begin
+            solver = GeneralizedAlphaSolver(; ρ∞ = 0.5)
+            @test !SciMLBase.isadaptive(solver)
+            @test_throws "step size control" swing(solver, 0.02; adaptive = true)
+        end
+    end
+
     # The sharpest statement available from outside is the step count: a controller using the right
     # order drives `Δt ∝ tol^(1/3)`, so the number of steps grows by `10^(1/3) ≈ 2.15` per decade of
     # tolerance. The window excludes the neighbouring exponents (order 1 → 3.16, order 3 → 1.78).

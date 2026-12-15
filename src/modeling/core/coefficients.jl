@@ -123,10 +123,10 @@ value_type(::ConstantCoefficient{T}) where {T} = T
 
 """
     DofFieldCoefficient(dh::DofHandler, values = zeros(ndofs(dh)))
-    DofFieldCoefficient(mesh, name => interpolation_collection)
+    DofFieldCoefficient(mesh, name => interpolation_collection; subdomains = keys(mesh.volumetric_subdomains))
 
 A scalar finite element field as coefficient, where `values[i]` is the value of dof `i` of the single
-field `dh` carries. The second form distributes the field over all volumetric subdomains of `mesh`.
+field `dh` carries. The second form distributes the field over the volumetric `subdomains` of `mesh`.
 
 `values` may be overwritten at any time, e.g. by a [`ParameterSynchronizer`](@ref).
 """
@@ -142,9 +142,13 @@ end
 
 DofFieldCoefficient(dh::AbstractDofHandler) = DofFieldCoefficient(dh, zeros(ndofs(dh)))
 
-function DofFieldCoefficient(mesh::SimpleMesh, descriptor::Pair{Symbol})
+function DofFieldCoefficient(
+    mesh::SimpleMesh,
+    descriptor::Pair{Symbol};
+    subdomains = keys(mesh.volumetric_subdomains),
+)
     dh = DofHandler(mesh)
-    for name in keys(mesh.volumetric_subdomains)
+    for name in subdomains
         add_subdomain!(dh, name, descriptor)
     end
     close!(dh)

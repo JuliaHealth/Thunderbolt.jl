@@ -224,7 +224,6 @@ include("disambiguation.jl")
 
 # TODO where to put these?
 include("modeling/rsafdq2022.jl")
-include("discretization/rsafdq-operator.jl")
 
 # Last: the workload solves have to see every model, discretization and solver above.
 include("precompile.jl")
@@ -258,7 +257,11 @@ export
     # Transfer between meshes and between solution and parameters
     NodalIntergridInterpolation,
     FiberStretchTransfer,
+    FiberStretch,
+    ElectromechanicsModel,
     ParameterSynchronizer,
+    ChildParameters,
+    CopyTransfer,
     # Collections
     LagrangeCollection,
     DiscontinuousLagrangeCollection,
@@ -360,9 +363,12 @@ export
     # FSI
     RSAFDQ2022Model,
     RSAFDQ2022Split,
+    RSAFDQ2022FlowConstrained,
     LumpedFluidSolidCoupler,
     ChamberVolumeCoupling,
     Pressure3D0DVolumeCoupler,
+    PrescribedChamberVolumes,
+    LumpedCirculationTerm,
     ChamberVolumeFunctional,
     chamber_volume,
     # Microstructure
@@ -411,6 +417,7 @@ export
     HomotopyPathSolver,
     BackwardEulerSolver,
     NewmarkSolver,
+    GeneralizedAlphaSolver,
     PIDController,
     # Super-time-stepping families
     RKC1,

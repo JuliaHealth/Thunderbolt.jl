@@ -257,6 +257,7 @@ Base.@propagate_inbounds function SparseArrays.getindex(
 ) where {T}
     getindex(A.A, i0, i1)
 end
+Base.setindex!(A::ThreadedSparseMatrixCSR, v, i0::Integer, i1::Integer) = setindex!(A.A, v, i0, i1)
 SparseArrays.getindex(A::ThreadedSparseMatrixCSR, ::Colon, ::Colon) = copy(A)
 SparseArrays.getindex(A::ThreadedSparseMatrixCSR, i::Int, ::Colon) = getindex(A.A, i, 1:size(A, 2))
 SparseArrays.getindex(A::ThreadedSparseMatrixCSR, ::Colon, i::Int) = getindex(A.A, 1:size(A, 1), i)
