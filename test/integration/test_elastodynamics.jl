@@ -515,6 +515,46 @@ end
         @test mismatched
     end
 
+    @testset "Velocity and acceleration at the initial time, before the first step" begin
+        f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
+        u0 = zeros(solution_size(f))
+        u0[solution_indices_of_displacement(f)] .= 0.1 .* bending_velocity(f, 0.2)
+        integrator = init(
+            ElastodynamicsProblem(f, u0, bending_velocity(f, 0.2), (0.0, 1.0)),
+            NewmarkSolver(),
+            dt = 0.3,
+            verbose = false,
+        )
+        @test !iszero(velocity(integrator)) && !iszero(acceleration(integrator))
+        @test velocity(integrator, 0.0) == velocity(integrator)
+        @test acceleration(integrator, 0.0) == acceleration(integrator)
+    end
+
+    @testset "The stage operator multiplies as its matrix" begin
+        f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
+        integrator = init(
+            ElastodynamicsProblem(f, zeros(solution_size(f)), bending_velocity(f, 0.2), (0.0, 1.0)),
+            NewmarkSolver(),
+            dt = 0.01,
+            adaptive = false,
+            verbose = false,
+        )
+        step!(integrator)
+        stage_op = Thunderbolt.getoperator(integrator.cache.stage.stage_function)
+        x = collect(range(-1.0, 1.0, size(stage_op, 2)))
+        out = zero(x)
+        mul!(out, stage_op, x)
+        @test out ≈ Thunderbolt.getJ(stage_op) * x
+    end
+
+    @testset "A spectral radius outside [0, 1] is refused" begin
+        f = elastodynamic_bar(ncells = (1, 1, 1))
+        problem = ElastodynamicsProblem(f, zeros(solution_size(f)), (0.0, 1.0))
+        for ρ∞ in (-0.1, 1.5, 2.0)
+            @test_throws ArgumentError init(problem, GeneralizedAlphaSolver(; ρ∞), dt = 0.1)
+        end
+    end
+
     @testset "Facet models reach the assembly" begin
         # The internal force weak form is lowered to a quasi-static one, and the facet models ride
         # along with it. Nothing else in this file passes a non-empty `facet_models`, so without this
@@ -820,6 +860,41 @@ end
     # How the traction scales with the viscosity is pinned exactly in `test_elements.jl`. It is not
     # asserted here: damping one end of the bar changes which mode it deforms in, so the displacement
     # norm is not monotone in the coefficient and any inequality would be reading the mode change.
+end
+
+@testset "A Kelvin-Voigt material damps under Newmark" begin
+    # Average acceleration, so that the scheme itself conserves and the decay is the material's.
+    function swing_decay(material)
+        tend = 2.2
+        f = elastodynamic_bar(; ncells = (2, 1, 1), ρ = 1.0e-2, material)
+        integrator = init(
+            ElastodynamicsProblem(
+                f,
+                zeros(solution_size(f)),
+                bending_velocity(f, 0.2),
+                (0.0, tend),
+            ),
+            NewmarkSolver(),
+            dt = 5.0e-3,
+            adaptive = false,
+            verbose = false,
+        )
+        first_swing, last_swing = 0.0, 0.0
+        while integrator.t < tend - 1.0e-12
+            step!(integrator)
+            amplitude = norm(integrator.u[solution_indices_of_displacement(f)], Inf)
+            integrator.t < tend / 3 && (first_swing = max(first_swing, amplitude))
+            integrator.t > 2tend / 3 && (last_swing = max(last_swing, amplitude))
+        end
+        @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+        return last_swing / first_swing
+    end
+    elastic = PK1Model(Guccione1991PassiveModel(), ORTHO_MS)
+    damped(η) = KelvinVoigtModel(elastic, LinearViscousStress(; η))
+
+    @test swing_decay(elastic) ≈ 1.0 atol=0.05
+    @test swing_decay(damped(1e-2)) < 0.9
+    @test swing_decay(damped(1e-1)) < swing_decay(damped(1e-2))
 end
 
 @testset "Newmark with a plain Newton" begin

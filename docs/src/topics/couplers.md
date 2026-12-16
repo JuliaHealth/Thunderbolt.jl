@@ -35,8 +35,10 @@ the circuit have to agree with the ones of the mesh initially, which the default
 ensures.
 
 With inertia the chamber volume constrains the displacement, and the time integrator has to damp
-(`ρ∞ < 1`) and to keep its step size fixed: the chamber pressure otherwise alternates from step to
-step, and it loses accuracy whenever the step size changes. The integrator also
+(`ρ∞ < 1`): the chamber pressure otherwise alternates from step to step. The pressure also loses
+accuracy whenever the step size changes. [`GeneralizedAlphaSolver`](@ref) has no step size control,
+while a damped [`NewmarkSolver`](@ref) adapts its step size by an error estimate of the displacement
+alone, unless `adaptive = false` is passed to `init`. The integrator also
 projects the initial velocity onto the flow of the circuit. A wall which is at rest while the
 circuit fills or empties the chamber is thereby set in motion at once, and rings afterwards as far
 as the step resolves it.

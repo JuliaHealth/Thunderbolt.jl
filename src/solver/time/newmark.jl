@@ -45,7 +45,9 @@ of the constraint, by the correction of least kinetic energy.
 Error tolerances are `init` keywords (`reltol`, `abstol`) as everywhere else in SciML, not fields
 here.
 
-Damping is not supported yet; the model is `M ü + f_int(u) = f_ext`.
+The model is `M ü + f_int(u, u̇) = f_ext`. Damping enters through a rate dependent material
+([`KelvinVoigtModel`](@ref)) or boundary condition ([`ViscousRobinBC`](@ref)); there is no damping
+matrix.
 """
 Base.@kwdef struct NewmarkSolver{T, SystemMatrixType} <: AbstractSolver
     β::T = 1 / 4
@@ -101,6 +103,7 @@ _scheme_parameters(solver::NewmarkSolver) =
     (; solver.β, solver.γ, αₘ = zero(solver.β), αf = zero(solver.β))
 function _scheme_parameters(solver::GeneralizedAlphaSolver)
     ρ∞ = solver.ρ∞
+    0 ≤ ρ∞ ≤ 1 || throw(ArgumentError("ρ∞ = $ρ∞ is not a spectral radius in [0, 1]."))
     αₘ = (2ρ∞ - 1) / (ρ∞ + 1)
     αf = ρ∞ / (ρ∞ + 1)
     γ = 1 / 2 + αf - αₘ
@@ -178,13 +181,9 @@ condensed_operator(op::InertiaStageOperator) = condensed_operator(op.op)
 Base.eltype(sop::InertiaStageOperator) = eltype(getJ(sop))
 Base.size(sop::InertiaStageOperator, args...) = size(getJ(sop), args...)
 
-# The inertia is part of the operator, so it is part of its action too. Forwarding to `sop.op` alone
-# would return the internal force product and silently drop `M/c`.
-function LinearAlgebra.mul!(out::AbstractVector, sop::InertiaStageOperator, x::AbstractVector)
+# The matrix of the wrapped operator holds the inertia since the last linearization.
+LinearAlgebra.mul!(out::AbstractVector, sop::InertiaStageOperator, x::AbstractVector) =
     mul!(out, sop.op, x)
-    _add_mass_action!(out, FerriteOperators.operator_payload(sop.M), x, inv(sop.c))
-    return out
-end
 
 # out ← out + α M x. Of a block matrix only the leading block carries mass, and it is applied alone
 # because the generic product of a block matrix with a plain vector visits every entry.
@@ -521,10 +520,12 @@ function _newmark_endpoint!(out, integrator, cache, ::Val{D}) where {D}
     if D == 0
         copyto!(out, integrator.u)
     else
+        # In the displacement block, as the interpolant writes its derivatives.
         fill!(out, zero(eltype(out)))
         src = D == 1 ? cache.vₙ : cache.aₙ
-        @inbounds for (i, d) ∈ enumerate(f.velocity_dofs)
-            out[d] = src[i]
+        udofs = f.state_mapping.dofs
+        @inbounds for i ∈ eachindex(f.velocity_dofs)
+            out[udofs[i]] = src[i]
         end
     end
     return nothing
@@ -606,6 +607,7 @@ function setup_solver_cache(
     # the operator, the residual and the acceleration are built from.
     structural = f.structural
     nfe = ndofs(structural.dh)
+    (; β, γ, αₘ, αf) = _scheme_parameters(solver)
     algebraic_model = structural.integrator.algebraic_model
     isempty(constraint_dofs(algebraic_model, structural.dh)) ||
         _damps_constraints(solver) ||
@@ -666,7 +668,6 @@ function setup_solver_cache(
     end
     _uprev[f.velocity_dofs] .= vₙ
     aₙ = _consistent_initial_acceleration(f, stage_op, _u, vₙ, t₀)
-    (; β, γ, αₘ, αf) = _scheme_parameters(solver)
 
     return NewmarkSolverCache(
         _u,
@@ -777,7 +778,7 @@ function _project_initial_velocity!(v₀, f::ElastodynamicsFunction, constraints
 end
 
 @doc raw"""
-    _consistent_initial_acceleration(f, stage_op, u₀, t₀)
+    _consistent_initial_acceleration(f, stage_op, u₀, v₀, t₀)
 
 Solve ``M a_0 = f_\mathrm{ext}(t_0) - f_\mathrm{int}(u_0)`` for the initial acceleration of the
 displacement, with the algebraic unknowns as `u₀` holds them.

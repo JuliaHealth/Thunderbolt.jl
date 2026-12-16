@@ -35,6 +35,10 @@ using Test, Thunderbolt, SHA
               "957f820ffedfd8e3486643dc76c0231d4a836d61"
         @test bytes2hex(open(SHA.sha1, joinpath(testdata, "cobivec", "0.0.vtu"))) ==
               "858e79d126521b815c486ddfca79e422493215bd"
+
+        finalize!(pvd)
+        @test bytes2hex(open(SHA.sha1, joinpath(testdata, "cobivec.pvd"))) ==
+              "957f820ffedfd8e3486643dc76c0231d4a836d61"
     end
 
     @testset "CoBiVeC" begin

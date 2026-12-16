@@ -249,6 +249,84 @@ using JET: @test_opt
         @test rₑ² ≈ rₑ¹
     end
 
+    @testset "Kelvin-Voigt elements" begin
+        # A smooth energy, so that central differences can referee the tangents.
+        elastic = PK1Model(
+            Guccione1991PassiveModel(),
+            ConstantCoefficient(
+                OrthotropicMicrostructure(
+                    Vec((1.0, 0.0, 0.0)),
+                    Vec((0.0, 1.0, 0.0)),
+                    Vec((0.0, 0.0, 1.0)),
+                ),
+            ),
+        )
+        model = KelvinVoigtModel(elastic, LinearViscousStress(η = 3.0))
+        n = ndofs(dhv)
+        uprev = uₑv ./ 3
+        ∂v∂u = inv(Δt)
+        frozen_args(u, v) = CellArgs((u = u, v = v), cell_cache_v, nothing, ctx)
+        rate_args(u) = frozen_args(u, ∂v∂u .* (u .- uprev))
+        args = rate_args(uₑv)
+
+        elastic_cache = setup_test_cache(QuasiStaticModel(:u, elastic, ()), qr, sdhv)
+        cache = setup_test_cache(QuasiStaticModel(:u, model, ()), qr, sdhv)
+        reinit_values!(elastic_cache, cell_cache_v)
+        reinit_values!(cache, cell_cache_v)
+
+        function residual(cache, args)
+            r = zeros(n)
+            assemble_cell!(ResidualRequest(r), cache, args)
+            return r
+        end
+        function central_differences(args_at)
+            K = zeros(n, n)
+            h = 1e-6
+            for j = 1:n
+                δ = zeros(n)
+                δ[j] = h
+                K[:, j] .=
+                    (residual(cache, args_at(uₑv .+ δ)) .- residual(cache, args_at(uₑv .- δ))) ./ 2h
+            end
+            return K
+        end
+
+        # At rest the dashpot carries nothing.
+        r_elastic = residual(elastic_cache, CellArgs((u = uₑv,), cell_cache_v, nothing, ctx))
+        @test residual(cache, frozen_args(uₑv, zeros(n))) ≈ r_elastic
+        @test !isapprox(residual(cache, args), r_elastic; rtol = 1e-3)
+
+        K¹ = zeros(n, n)
+        r¹ = zeros(n)
+        @test_opt assemble_cell!(JacobianResidualRequest(K¹, r¹), cache, args)
+        assemble_cell!(JacobianResidualRequest(K¹, r¹), cache, args)
+        @test_opt assemble_cell!(ResidualRequest(zeros(n)), cache, args)
+        @test r¹ ≈ residual(cache, args)
+
+        K² = zeros(n, n)
+        @test_opt assemble_cell!(JacobianRequest{:u}(K²), cache, args)
+        assemble_cell!(JacobianRequest{:u}(K²), cache, args)
+        @test K² ≈ K¹
+
+        # The rate slot is frozen under a `:u` Jacobian.
+        v = ∂v∂u .* (uₑv .- uprev)
+        @test K² ≈ central_differences(u -> frozen_args(u, v)) rtol = 1e-6
+
+        # The weighted Jacobian follows the rate the scheme reconstructs from the displacement.
+        Kw = zeros(n, n)
+        weighted = WeightedJacobianRequest(Kw, (u = 1.0, v = ∂v∂u))
+        @test_opt assemble_cell!(weighted, cache, args)
+        assemble_cell!(weighted, cache, args)
+        @test Kw ≈ central_differences(rate_args) rtol = 1e-6
+        @test !isapprox(Kw, K²; rtol = 1e-3)
+
+        @test_throws ArgumentError assemble_cell!(
+            WeightedJacobianRequest(Kw, (u = 1.0,)),
+            cache,
+            args,
+        )
+    end
+
     # The dashpots are functions of `(u, v)` rather than `(u, t)`, and `:v` is a reconstructed slot:
     # the engine forms it as `∂v∂u * (u - uᵥ)` at gather time, so a hand-built `args` supplies the
     # already-gathered cell-local value. `∂v∂u` is the scheme's reconstruction slope, `1/Δt` for

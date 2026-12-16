@@ -171,6 +171,8 @@ function setup_coefficient_cache(
     sdh::SubDofHandler,
 ) where {T}
     (; dh, values) = coefficient
+    get_grid(dh) === get_grid(sdh.dh) ||
+        error("A DofFieldCoefficient has to live on the mesh it is evaluated on.")
     field_sdh = dh.subdofhandlers[dh.cell_to_subdofhandler[first(sdh.cellset)]]
     ip = Ferrite.getfieldinterpolation(field_sdh, only(Ferrite.getfieldnames(dh)))
     ip_geo = ip^Ferrite.getspatialdim(get_grid(dh))

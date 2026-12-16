@@ -70,7 +70,7 @@ end
     flow_multiplier_symbol(pressure_symbol)
 
 The name of the second multiplier of the chamber with the pressure `pressure_symbol`, see
-[`RSAFDQ2022Model`](@ref).
+[`RSAFDQ2022FlowConstrained`](@ref).
 """
 flow_multiplier_symbol(pressure_symbol::Symbol) = Symbol(:μ_, pressure_symbol)
 

@@ -2,7 +2,7 @@ using Test
 using Thunderbolt
 using Thunderbolt:
     material_routine,
-    reduced_prestressed_material_routine,
+    reduced_material_routine,
     setup_coefficient_cache,
     setup_internal_cache,
     QuadraturePoint,
@@ -51,8 +51,7 @@ import Ferrite
         @test P ≈ P_ad
         @test A ≈ A_ad
 
-        P_red =
-            reduced_prestressed_material_routine(model, F, coeff_cache, state_cache, cc, qp, 0.0)
+        P_red = reduced_material_routine(model, F, coeff_cache, state_cache, cc, qp, 0.0)
         @test P_red ≈ P_ad
     end
 end

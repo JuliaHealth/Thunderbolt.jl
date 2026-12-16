@@ -81,6 +81,25 @@ _check_facet_model_is_rate_free(bc::AbstractViscousWeakBoundaryCondition) = erro
 )
 
 """
+    check_stress_is_rate_free(f)
+
+Reject a material whose stress reads the deformation rate, e.g. a [`KelvinVoigtModel`](@ref), which
+continuation cannot form.
+"""
+check_stress_is_rate_free(f) = nothing
+check_stress_is_rate_free(f::QuasiStaticFunction) =
+    foreach(_volume_models(get_volume_integrator(f))) do model
+        _check_stress_is_rate_free(rate_dependence(model.material_model), model.material_model)
+    end
+
+_check_stress_is_rate_free(::RateIndependent, material_model) = nothing
+_check_stress_is_rate_free(::RateDependent, material_model) = error(
+    "The stress of $(typeof(material_model).name.name) reads the deformation rate, which " *
+    "`HomotopyPathSolver` cannot supply: continuation has neither a previous solution nor a " *
+    "timestep. Use a time integrator instead, e.g. `BackwardEulerSolver` or `NewmarkSolver`.",
+)
+
+"""
     check_algebraic_term_is_rate_free(f)
 
 Reject an algebraic term which reads a rate, e.g. the circuit of a monolithic 3D-0D problem. The
@@ -174,6 +193,7 @@ function setup_solver_cache(
     alias_u     = false,
 )
     check_internal_variables_are_rate_free(f)
+    check_stress_is_rate_free(f)
     check_weak_boundary_conditions_are_rate_free(f)
     check_algebraic_term_is_rate_free(f)
     # The stage carries the operator, so it is built before the solver cache that works on it. A

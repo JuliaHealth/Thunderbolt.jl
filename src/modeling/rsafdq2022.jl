@@ -60,8 +60,8 @@ end
 """
     RSAFDQ2022Model(structural_model, circuit_model, coupler)
 
-The 3D-0D model described by [RegSalAfrFedDedQar:2022:cem](@citet): a quasi-static structural model
-and a lumped circulatory model, tied through the chamber volumes and pressures `coupler` names.
+The 3D-0D model described by [RegSalAfrFedDedQar:2022:cem](@citet): a structural model and a lumped
+circulatory model, tied through the chamber volumes and pressures `coupler` names.
 
 `semidiscretize` lowers the model to one monolithic problem in which the chamber pressures and the
 states of the circuit are algebraic variables of the structural problem, which may be quasi-static
@@ -102,9 +102,10 @@ end
 #################################################################################
 
 """
-    _chamber_coupler_models(coupler)
+    _chamber_coupler_models(coupler, constrain_flow)
 
-One [`Pressure3D0DVolumeCoupler`](@ref) per chamber, in `coupler.chamber_couplings` order.
+One [`Pressure3D0DVolumeCoupler`](@ref) per chamber, in `coupler.chamber_couplings` order, with a
+flow multiplier each if `constrain_flow`.
 """
 _chamber_coupler_models(coupler::LumpedFluidSolidCoupler, constrain_flow) = Tuple(
     Pressure3D0DVolumeCoupler(

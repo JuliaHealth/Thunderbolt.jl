@@ -74,6 +74,7 @@ GeneralizedHillModel
 ActiveStressModel
 PK1Model
 PrestressedMechanicalModel
+KelvinVoigtModel
 ```
 
 The energetic part of a material, for the energy diagnostics:
@@ -122,6 +123,13 @@ RLRSQActiveDeformationGradientModel
 SimpleActiveStress
 PiersantiActiveStress
 Guccione1993ActiveModel
+```
+
+### Viscous Stresses
+
+```@docs
+LinearViscousStress
+Thunderbolt.viscous_stress
 ```
 
 ### Compression

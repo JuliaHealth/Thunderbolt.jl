@@ -89,6 +89,8 @@ function OS._build_child(
         OrdinaryDiffEqCore.initialize_d_discontinuities(tType, d_discontinuities, (t0, tf))
 
     cache = setup_solver_cache(f, alg, t0; uprev = uprev, u = u)
+    # The solver may have made the initial state consistent, which the parent has to see.
+    u .= cache.uₙ
 
     # Setup solution buffers
     uType = typeof(u)

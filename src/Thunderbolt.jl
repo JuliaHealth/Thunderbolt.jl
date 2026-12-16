@@ -316,6 +316,8 @@ export
     ElastodynamicsFunction,
     PK1Model,
     PrestressedMechanicalModel,
+    KelvinVoigtModel,
+    LinearViscousStress,
     # Passive material models
     NullEnergyModel,
     NullCompressionPenalty,

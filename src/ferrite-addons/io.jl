@@ -114,7 +114,8 @@ end
 Close the writer. No further timesteps can be stored afterwards.
 """
 function finalize!(io::ParaViewWriter)
-    close!(io.pvd)
+    WriteVTK.vtk_save(io.pvd)
+    return nothing
 end
 
 # #### Storing coefficients

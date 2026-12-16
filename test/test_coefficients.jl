@@ -88,6 +88,16 @@ using JET: @test_opt, @test_call
 
         @test_opt evaluate_coefficient(coeff_cache, cell_cache, qp1, 0.0)
 
+        # A coefficient of another mesh has no values for the cells of this one.
+        other = DofHandler(generate_grid(Line, (2,)))
+        add!(other, :u, getinterpolation(ip_collection, first(grid.cells)))
+        close!(other)
+        @test_throws "mesh" Thunderbolt.setup_coefficient_cache(
+            dfc,
+            qr,
+            first(other.subdofhandlers),
+        )
+
         mesh = generate_mesh(Quadrilateral, (2, 2))
         dfcm = DofFieldCoefficient(mesh, :Ca => LagrangeCollection{1}())
         @test Ferrite.getfieldnames(dfcm.dh) == [:Ca]

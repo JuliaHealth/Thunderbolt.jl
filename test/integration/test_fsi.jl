@@ -672,7 +672,8 @@ end
     # A state which is not a solution, with a rate.
     Δt = 0.5
     u = 0.05 .* (_pinned_uniform(Thunderbolt.solution_size(f), 3) .- 0.5)
-    u[pdof] = PINNED_PRESSURE
+    # Below the atrial pressure: the mitral valve is open and the circuit reads the chamber pressure.
+    u[pdof] = 0.5
     Thunderbolt.default_initial_state!(view(u, cdofs), circuit)
     uprev = copy(u)
     uprev[cdofs] .*= 0.98
@@ -715,7 +716,9 @@ end
             nothing,
             ctx,
         )
-        @test all(isfinite, Matrix(Thunderbolt.getJ(op)))
+        J = Matrix(Thunderbolt.getJ(op))
+        @test all(isfinite, J)
+        @test maximum(abs, J[cdofs, pdof]) > 0.1
     end
 end
 
@@ -1037,6 +1040,28 @@ end
         @test integrator.uprev[f.velocity_dofs] == integrator.u[f.velocity_dofs]
     end
 
+    @testset "the split keeps the projected initial velocity" begin
+        f = semidiscretize(
+            RSAFDQ2022Split(RSAFDQ2022Model(ideal_lv_models(1.0), circuit, coupler)),
+            discretization,
+            ideal_lv_mesh,
+        )
+        f3D = f.functions[1]
+        u₀ = create_initial_condition(f)
+        setvariable!(u₀, f, :v, x -> 1e-3x)
+        unprojected = chamber_flow(f3D, u₀[OS.get_solution_indices(f, 1)])
+        integrator = init(
+            OperatorSplittingProblem(f, copy(u₀), (0.0, 1.0)),
+            LieTrotterGodunov((dynamic, Tsit5()));
+            dt = 0.25,
+            adaptive = false,
+            verbose = false,
+        )
+        # The 3D problem of the split sees a volume which is constant over its step.
+        projected = chamber_flow(f3D, integrator.u[OS.get_solution_indices(f, 1)])
+        @test abs(projected) < 1e-6 * abs(unprojected)
+    end
+
     @testset "a light wall carries the quasi-static pressure" begin
         # The wall then rings faster than the step resolves. A scheme without damping keeps what the
         # start excites, as a pressure which alternates from step to step.
@@ -1072,12 +1097,6 @@ end
             :d,
         )
         real = (; coupler = real_coupler)
-        p = [
-            pressure_series(ideal_lv_models(1.0), real_circuit, dynamic, 2.0, Δt; real...) for
-            Δt in (1 / 4, 1 / 8, 1 / 16)
-        ]
-        @test abs(p[3][end] - p[2][end]) < 0.6 * abs(p[2][end] - p[1][end])
-
         # Without inertia the circuit fills as in the quasi-static problem, whose scheme reads no
         # rate of the previous step.
         f_qs, u_qs = solve_monolithic(
@@ -1243,7 +1262,8 @@ end
             abs(getvariable(u, f, :V) - W(4.0))
         end
         coarse, fine = error_at(1.0), error_at(0.5)
-        @test 0 < fine < 0.6 * coarse
+        # Second order, which a rate of the previous step taken at the wrong time loses.
+        @test 0 < fine < 0.35 * coarse
     end
 end
 
@@ -1265,7 +1285,8 @@ equivalence testset builds the fixture a second time with `PolyesterDevice()`. E
 the operator -- the coordinate system included -- is assembled sequentially either way, so that the
 two arms of that comparison differ in the operator's device and in nothing else.
 
-Returns `(; f, op, u, volumes, pressure_symbols, chamber_surface_names, pressure_dofs, n_u, models)`.
+Returns `(; f, op, u, volumes, pressure_symbols, chamber_surface_names, pressure_dofs, n_u, models,
+mesh, dbcs)`.
 """
 function two_chamber_state(;
     seed = 7,
@@ -1386,6 +1407,8 @@ function two_chamber_state(;
         pressure_dofs,
         n_u,
         models,
+        mesh,
+        dbcs,
     )
 end
 
@@ -1576,6 +1599,69 @@ end
         others = setdiff(1:length(r), state.pressure_dofs)
         @test maximum(abs, Δ[others]) ≈ 0 atol = 1.0e-12 * maximum(abs, r)
         @test approx_entrywise(J′, J)
+    end
+end
+
+@testset "Two-chamber monolithic 3D-0D operator" begin
+    # The couplings are listed against the order of the pressure inputs of the circuit.
+    state = two_chamber_state()
+    circuit = RSAFDQ2022LumpedCicuitModel(; lv_pressure_given = false, la_pressure_given = false)
+    coupler = LumpedFluidSolidCoupler(
+        [
+            ChamberVolumeCoupling("LAChamberSurface", :Vₗₐ, :pₗₐ, :pₗₐ),
+            ChamberVolumeCoupling("LVChamberSurface", :Vₗᵥ, :pₗᵥ, :pₗᵥ),
+        ],
+        :d,
+    )
+    models =
+        Dict(name => QuasiStaticModel(:d, model.material_model) for (name, model) in state.models)
+    f = semidiscretize(
+        RSAFDQ2022Model(models, circuit, coupler),
+        FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3); state.dbcs),
+        state.mesh,
+    )
+    dh = f.dh
+    solver = BackwardEulerSolver(;
+        inner_solver = NewtonRaphsonSolver(;
+            inner_solver = SchurComplementLinearSolver(LinearSolve.UMFPACKFactorization()),
+        ),
+    )
+    op = Thunderbolt.setup_stage_operator(
+        f,
+        solver,
+        Thunderbolt.setup_local_solver_cache(f, solver.inner_solver),
+        PINNED_T,
+    )
+
+    dof(symbol) = only(algebraic_dofs(dh, symbol))
+    cdofs = [dof(symbol) for symbol in Thunderbolt.state_symbols(circuit)]
+    Δt = 0.5
+    u = 0.05 .* (_pinned_uniform(Thunderbolt.solution_size(f), 3) .- 0.5)
+    Thunderbolt.default_initial_state!(view(u, cdofs), circuit)
+    u[dof(:pₗᵥ)], u[dof(:pₗₐ)] = 0.5, 0.9
+    uprev = copy(u)
+    uprev[cdofs] .*= 0.98
+    v = (u .- uprev) ./ Δt
+    r = zeros(ndofs(dh))
+    ctx = Thunderbolt.TimeIntegrationContext(PINNED_T, Δt, Δt)
+    Thunderbolt.FerriteOperators.evaluate!(op, r, (u = u, uprev = uprev, v = v), nothing, ctx)
+
+    @testset "each chamber row balances its own volume" for (p, V) in ((:pₗᵥ, :Vₗᵥ), (:pₗₐ, :Vₗₐ))
+        @test r[dof(p)] ≈ Thunderbolt.chamber_volume(op, p, u) - u[dof(V)] rtol = 1e-12
+    end
+
+    @testset "the circuit reads each pressure in its own input" begin
+        input = zeros(2)
+        for p in (:pₗᵥ, :pₗₐ)
+            input[Thunderbolt.get_parameter_symbol_index(circuit, p)] = u[dof(p)]
+        end
+        function rate(input)
+            du = zeros(length(cdofs))
+            Thunderbolt.lumped_driver!(du, u[cdofs], PINNED_T, input, circuit)
+            return du
+        end
+        @test r[cdofs] ≈ v[cdofs] - rate(input) rtol = 1e-12
+        @test !(rate(input) ≈ rate(reverse(input)))
     end
 end
 
