@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><title>EM01: Contracting Bar · Thunderbolt.jl</title><meta name="title" content="EM01: Contracting Bar · Thunderbolt.jl"/><meta property="og:title" content="EM01: Contracting Bar · Thunderbolt.jl"/><meta property="twitter:title" content="EM01: Contracting Bar · Thunderbolt.jl"/><meta name="description" content="Documentation for Thunderbolt.jl."/><meta property="og:description" content="Documentation for Thunderbolt.jl."/><meta property="twitter:description" content="Documentation for Thunderbolt.jl."/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script><link href="../../assets/documentercitations/citations-hover.css" rel="stylesheet" type="text/css"/><link href="../../assets/documentercitations/citations.css" rel="stylesheet" type="text/css"/><link href="../../assets/custom.css" rel="stylesheet" type="text/css"/><link href="../../assets/citations.css" rel="stylesheet" type="text/css"/><script src="../../assets/documentercitations/citations-data.js"></script><script src="../../assets/documentercitations/citations-hover.js"></script><script src="../../assets/documentercitations/citations-backlinks.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><a class="docs-logo" href="../../"><img src="../../assets/logo.svg" alt="Thunderbolt.jl logo"/></a><div class="docs-package-name"><span class="docs-autofit"><a href="../../">Thunderbolt.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><input class="collapse-toggle" id="menuitem-2" type="checkbox" checked/><label class="tocitem" for="menuitem-2"><span class="docs-label">Tutorials</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../">Overview</a></li><li><input class="collapse-toggle" id="menuitem-2-2" type="checkbox"/><label class="tocitem" for="menuitem-2-2"><span class="docs-label">Continuum Mechanics</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../cm01_simple-active-stress/">CM01: Simple Active Stress</a></li><li><a class="tocitem" href="../cm02_prestress/">CM02: Prestressing (WIP)</a></li><li><a class="tocitem" href="../cm03_3d0d-coupling/">CM03: 0D Blood Circuit</a></li><li><a class="tocitem" href="../cm04_pericardium/">CM04: Pericadium (TODO)</a></li><li><a class="tocitem" href="../cm05_fourchambers/">CM05: Four Chamber (TODO)</a></li><li><a class="tocitem" href="../cm06_heartvalves/">CM06: Heart Valves (TODO)</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-2-3" type="checkbox"/><label class="tocitem" for="menuitem-2-3"><span class="docs-label">Electrophysiology</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../ep01_spiral-wave/">EP01: Spiral Wave</a></li><li><a class="tocitem" href="../ep02_purkinje/">EP02: Purkinje Network (TODO)</a></li><li><a class="tocitem" href="../ep03_bidomain/">EP03: Defibrillation (TODO)</a></li><li><a class="tocitem" href="../ep04_geselowitz-ecg/">EP04: Monodomain ECG</a></li><li><a class="tocitem" href="../ep05_eikonal/">EP05: Eikonal Models (WIP)</a></li><li><a class="tocitem" href="../ep06_pacemaker/">EP06: Pacemakers (TODO)</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-2-4" type="checkbox" checked/><label class="tocitem" for="menuitem-2-4"><span class="docs-label">Electromechanics</span><i class="docs-chevron"></i></label><ul class="collapsed"><li class="is-active"><a class="tocitem" href>EM01: Contracting Bar</a><ul class="internal"><li><a class="tocitem" href="#Introduction"><span>Introduction</span></a></li><li><a class="tocitem" href="#Commented-Program"><span>Commented Program</span></a></li><li><a class="tocitem" href="#References"><span>References</span></a></li><li><a class="tocitem" href="#em-tutorial_simple-electromechanics-plain-program"><span>Plain program</span></a></li></ul></li></ul></li></ul></li><li><input class="collapse-toggle" id="menuitem-3" type="checkbox"/><label class="tocitem" for="menuitem-3"><span class="docs-label">Topic Guides</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../topics/">Overview</a></li><li><a class="tocitem" href="../../topics/operators/">Operators</a></li><li><a class="tocitem" href="../../topics/couplers/">Couplers</a></li><li><a class="tocitem" href="../../topics/time-integration/">Time Integration</a></li><li><a class="tocitem" href="../../topics/nonlinear-solver/">Nonlinear Solver</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-4" type="checkbox"/><label class="tocitem" for="menuitem-4"><span class="docs-label">How-to guides</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../howto/">Overview</a></li><li><a class="tocitem" href="../../howto/benchmarking/">Benchmarking</a></li><li><a class="tocitem" href="../../howto/custom-ep-cell-model/">Adding EP Cell Models</a></li><li><a class="tocitem" href="../../howto/custom-stimulation-protocols/">Custom Stimulation Protocols</a></li><li><a class="tocitem" href="../../howto/custom-energies/">Adding Energies</a></li><li><a class="tocitem" href="../../howto/custom-sarcomere/">Adding Sarcomeres</a></li><li><a class="tocitem" href="../../howto/multigrid/">-</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-5" type="checkbox"/><label class="tocitem" for="menuitem-5"><span class="docs-label">API Reference</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../api-reference/">Overview</a></li><li><a class="tocitem" href="../../api-reference/models/">Models</a></li><li><a class="tocitem" href="../../api-reference/mesh/">Mesh</a></li><li><a class="tocitem" href="../../api-reference/functions/">Functions</a></li><li><a class="tocitem" href="../../api-reference/problems/">Problems</a></li><li><a class="tocitem" href="../../api-reference/discretization/">Discretization</a></li><li><a class="tocitem" href="../../api-reference/solver/">Solver</a></li><li><a class="tocitem" href="../../api-reference/utility/">Utility</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-6" type="checkbox"/><label class="tocitem" for="menuitem-6"><span class="docs-label">Developer Documentation</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../devdocs/">Overview</a></li><li><a class="tocitem" href="../../devdocs/model_interface/">Model Interface</a></li><li><a class="tocitem" href="../../devdocs/elements/">Element Interface</a></li><li><a class="tocitem" href="../../devdocs/domain_management/">Domain management</a></li></ul></li><li><a class="tocitem" href="../../vroom/">Performance Tips</a></li><li><a class="tocitem" href="../../references/">References</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Tutorials</a></li><li><a class="is-disabled">Electromechanics</a></li><li class="is-active"><a href>EM01: Contracting Bar</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>EM01: Contracting Bar</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JuliaHealth/Thunderbolt.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JuliaHealth/Thunderbolt.jl/blob/main/docs/src/literate-tutorials/em01_simple-electromechanics.jl" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="em-tutorial_simple-electromechanics"><a class="docs-heading-anchor" href="#em-tutorial_simple-electromechanics">Electromechanics Tutorial 1: A Contracting Bar</a><a id="em-tutorial_simple-electromechanics-1"></a><a class="docs-heading-anchor-permalink" href="#em-tutorial_simple-electromechanics" title="Permalink"></a></h1><p>This tutorial shows how to couple an electrophysiology model with a mechanical model, where the two live on different meshes.</p><h2 id="Introduction"><a class="docs-heading-anchor" href="#Introduction">Introduction</a><a id="Introduction-1"></a><a class="docs-heading-anchor-permalink" href="#Introduction" title="Permalink"></a></h2><p>Cardiac electromechanics is coupled in two directions. The electrical activation releases calcium, which makes the tissue contract (excitation-contraction coupling). The deformation in turn opens stretch activated ion channels, which changes the electrical activity (mechano-electric feedback).</p><p>We use the smallest model with both directions. The electrophysiology is a monodomain model with the cell model by <a href="../../references/#AliPan_1996_stm" id="AliPan_1996_stm-cite-1">Aliev and Panfilov [5]</a>, extended by a stretch activated current and a calcium transient in the spirit of <a href="../../references/#NasPan_2004_eme" id="NasPan_2004_eme-cite-1">Nash and Panfilov [6]</a> and <a href="../../references/#PanKelNas_2005_sop" id="PanKelNas_2005_sop-cite-1">Panfilov <em>et al.</em> [7]</a>:</p><p class="math-container">\[\begin{aligned}
+  \partial_t \varphi &amp;= \nabla \cdot \boldsymbol{\kappa} \nabla \varphi + c_t \left( k \varphi (\varphi - a)(1 - \varphi) - \varphi s - G_{\mathrm{s}} \max(\lambda - 1, 0) (\varphi - E_{\mathrm{s}}) \right) + I_{\mathrm{stim}} \, , \\
+  \partial_t s &amp;= c_t \, \epsilon(\varphi, s) \left( -s - k \varphi (\varphi - a - 1) \right) \, , \\
+  \partial_t \mathrm{Ca} &amp;= c_t \, \epsilon_{\mathrm{Ca}} (\varphi - \mathrm{Ca}) \, .
+\end{aligned}\]</p><p>Here <span>$\lambda = ||\bm{F} \cdot \bm{f}_0||$</span> is the fiber stretch, which comes from the mechanics. The mechanics is quasi-static with an active stress proportional to the calcium concentration, which comes from the electrophysiology:</p><p class="math-container">\[\bm{P} = \partial_{\bm{F}} \psi(\bm{F}) + T_{\mathrm{max}} \, \mathrm{Ca} \, \frac{(\bm{F} \cdot \bm{f}_0) \otimes \bm{f}_0}{||\bm{F} \cdot \bm{f}_0||} \, .\]</p><p>The coupled problem is solved with operator splitting on two levels. The outer split separates electrophysiology and mechanics. The electrophysiology is split again into reaction and diffusion, as in the <a href="../ep01_spiral-wave/#ep-tutorial_spiral-wave">spiral wave tutorial</a>, while the mechanics is solved monolithically:</p><pre><code class="nohighlight hljs">coupled problem ─┬─ electrophysiology ─┬─ diffusion  (backward Euler)
+                 │                     └─ reaction   (forward Euler)
+                 └─ mechanics             (Newton)</code></pre><div class="admonition is-info" id="Note-777552228ab2f384"><header class="admonition-header">Note<a class="admonition-anchor" href="#Note-777552228ab2f384" title="Permalink"></a></header><div class="admonition-body"><p>This is a demonstrator for the coupling infrastructure and not a physiological model. The electrophysiology is solved on the reference configuration, i.e. the deformation does not change the conductivity, and the coupling is a first order staggered scheme in which the stretch seen by the cells lags one mechanical step behind.</p></div></div><h2 id="Commented-Program"><a class="docs-heading-anchor" href="#Commented-Program">Commented Program</a><a id="Commented-Program-1"></a><a class="docs-heading-anchor-permalink" href="#Commented-Program" title="Permalink"></a></h2><pre><code class="language-julia hljs">using Thunderbolt, LinearSolve, StaticArrays, OrdinaryDiffEqOperatorSplitting</code></pre><h3 id="Two-meshes"><a class="docs-heading-anchor" href="#Two-meshes">Two meshes</a><a id="Two-meshes-1"></a><a class="docs-heading-anchor-permalink" href="#Two-meshes" title="Permalink"></a></h3><p>Our domain is a bar. The action potential has a steep front, while the displacement field is smooth, so we resolve the electrophysiology with a finer mesh than the mechanics. The two meshes do not have to match in any way. To make this point they do not even share the element type here.</p><pre><code class="language-julia hljs">corners = (Vec((0.0, 0.0, 0.0)), Vec((10.0, 1.0, 1.0)))
+ep_mesh = generate_mesh(Tetrahedron, (40, 4, 4), corners...)
+mech_mesh = generate_mesh(Hexahedron, (10, 2, 2), corners...);</code></pre><p>The fibers run along the bar.</p><pre><code class="language-julia hljs">microstructure = ConstantCoefficient(
+    OrthotropicMicrostructure(Vec((1.0, 0.0, 0.0)), Vec((0.0, 1.0, 0.0)), Vec((0.0, 0.0, 1.0))),
+);</code></pre><h3 id="Electrophysiology"><a class="docs-heading-anchor" href="#Electrophysiology">Electrophysiology</a><a id="Electrophysiology-1"></a><a class="docs-heading-anchor-permalink" href="#Electrophysiology" title="Permalink"></a></h3><p>The cell model wraps the Aliev-Panfilov model and adds the stretch activated current and the calcium transient.</p><pre><code class="language-julia hljs">cell_model = Thunderbolt.StretchActivatedAlievPanfilovModel(;
+    ap = Thunderbolt.AlievPanfilovModel(a = 0.15),
+    Gₛ = 1.0,
+);</code></pre><p>We start the wave by stimulating the left end of the bar for 2 ms.</p><pre><code class="language-julia hljs">stimulation_protocol = Thunderbolt.AnalyticalTransmembraneStimulationProtocol(
+    AnalyticalCoefficient(
+        (x, t) -&gt; x[1] &lt; 0.5 &amp;&amp; t &lt; 2.0 ? 0.5 : 0.0,
+        CartesianCoordinateSystem(ep_mesh),
+    ),
+    [SVector((0.0, 2.1))],
+);</code></pre><p>The sixth argument of the monodomain model is what the cell model is handed as its <code>x</code>. In the other tutorials this is a coordinate. In general it is a named tuple of coefficients, and the cell model used here reads the fiber stretch from it as <code>x.λ</code>. The stretch will change during the simulation. We therefore use a coefficient which interpolates a nodal field and whose values can be overwritten. As long as nothing is deformed the stretch is 1.</p><pre><code class="language-julia hljs">stretch = DofFieldCoefficient(ep_mesh, :λ =&gt; LagrangeCollection{1}())
+fill!(stretch.values, 1.0);
+ep_model = ReactionDiffusionSplit(
+    MonodomainModel(
+        ConstantCoefficient(1.0),
+        ConstantCoefficient(1.0),
+        ConstantCoefficient(SymmetricTensor{2, 3}((0.1, 0.0, 0.0, 0.02, 0.0, 0.02))),
+        stimulation_protocol,
+        cell_model,
+        (; λ = stretch),
+        :φₘ,
+        :s,
+    ),
+);
+ep_discretization = FiniteElementDiscretization(Dict(:φₘ =&gt; LagrangeCollection{1}()));</code></pre><h3 id="Mechanics"><a class="docs-heading-anchor" href="#Mechanics">Mechanics</a><a id="Mechanics-1"></a><a class="docs-heading-anchor-permalink" href="#Mechanics" title="Permalink"></a></h3><p>The active stress needs the calcium concentration on the mechanical mesh, for which we use the same kind of coefficient.</p><pre><code class="language-julia hljs">calcium = DofFieldCoefficient(mech_mesh, :Ca =&gt; LagrangeCollection{1}());</code></pre><p>The remaining setup follows the <a href="../cm01_simple-active-stress/#mechanics-tutorial_simple-active-stress">first mechanics tutorial</a>. The sarcomere model has no dynamics, so that the active tension is the maximal tension scaled by the calcium concentration.</p><pre><code class="language-julia hljs">mech_model = QuasiStaticModel(
+    :d,
+    ActiveStressModel(
+        Guccione1991PassiveModel(),
+        SimpleActiveStress(; Tmax = 10.0),
+        CaDrivenInternalSarcomereModel(ConstantStretchModel(), calcium),
+        microstructure,
+    ),
+);</code></pre><p>We clamp both ends of the bar. When the wave enters from the left, the active part of the bar shortens and stretches the part which is still at rest, which is the situation where the stretch activated current matters.</p><pre><code class="language-julia hljs">clamp(facetset) = Dirichlet(:d, getfacetset(mech_mesh, facetset), (x, t) -&gt; zero(x), [1, 2, 3])
+mech_discretization = FiniteElementDiscretization(
+    Dict(:d =&gt; LagrangeCollection{1}()^3);
+    dbcs = [clamp(&quot;left&quot;), clamp(&quot;right&quot;)],
+);</code></pre><h3 id="Coupling"><a class="docs-heading-anchor" href="#Coupling">Coupling</a><a id="Coupling-1"></a><a class="docs-heading-anchor-permalink" href="#Coupling" title="Permalink"></a></h3><p>We now have two models which do not know of each other. What is missing is the exchange of data between them. Each exchange names the coefficient to fill and where its values come from. For the mechano-electric feedback the stretch is filled with the fiber stretch of the displacement field. For the excitation-contraction coupling the calcium coefficient is filled with the state <code>:Ca</code> of the cell models.</p><pre><code class="language-julia hljs">model = ElectromechanicsModel(
+    ep_model,
+    mech_model,
+    (stretch =&gt; FiberStretch(:d, microstructure), calcium =&gt; (:s, :Ca)),
+);</code></pre><p>The coupled model is discretized with one discretization and one mesh per subproblem. The result is a split function with the electrophysiology as first and the mechanics as second subproblem. The electrophysiology is itself a split function with a diffusion part and a pointwise reaction part. In an operator splitting scheme the exchange happens right before a subproblem is advanced in time, including the interpolation between the two meshes.</p><pre><code class="language-julia hljs">coupledfun =
+    semidiscretize(model, (ep_discretization, mech_discretization), (ep_mesh, mech_mesh));</code></pre><h3 id="Time-integration"><a class="docs-heading-anchor" href="#Time-integration">Time integration</a><a id="Time-integration-1"></a><a class="docs-heading-anchor-permalink" href="#Time-integration" title="Permalink"></a></h3><p>The solver mirrors the structure of the split function. The electrophysiology is solved as in the <a href="../ep01_spiral-wave/#ep-tutorial_spiral-wave">spiral wave tutorial</a>.</p><pre><code class="language-julia hljs">ep_timestepper = LieTrotterGodunov((
+    BackwardEulerSolver(inner_solver = KrylovJL_CG(atol = 1e-8, rtol = 1e-7)),
+    ForwardEulerCellSolver(),
+));</code></pre><p>The mechanical model has no time derivative, so that each time step is a nonlinear solve.</p><pre><code class="language-julia hljs">mech_timestepper = HomotopyPathSolver(
+    NewtonRaphsonSolver(max_iter = 10, inner_solver = LinearSolve.UMFPACKFactorization()),
+);
+timestepper = LieTrotterGodunov((ep_timestepper, mech_timestepper));</code></pre><p>The electrophysiology needs a smaller time step than the mechanics. We therefore solve the mechanics once per millisecond and let the electrophysiology take four steps in between.</p><pre><code class="language-julia hljs">dt = TreeOption(coupledfun, 1.0)
+dt[1] .= 0.25
+dtvis = 10.0
+tspan = (0.0, 500.0);</code></pre><p>The default initial condition is the resting state of the cell model and an undeformed bar.</p><pre><code class="language-julia hljs">u₀ = create_initial_condition(coupledfun)
+problem = OperatorSplittingProblem(coupledfun, u₀, tspan)
+integrator = init(problem, timestepper; dt, verbose = false);</code></pre><h3 id="Solve"><a class="docs-heading-anchor" href="#Solve">Solve</a><a id="Solve-1"></a><a class="docs-heading-anchor-permalink" href="#Solve" title="Permalink"></a></h3><p>We write one output per mesh. The solution variables of both subproblems can be addressed by name through the coupled function.</p><pre><code class="language-julia hljs">io_ep = ParaViewWriter(&quot;EM01_electrophysiology&quot;)
+io_mech = ParaViewWriter(&quot;EM01_mechanics&quot;)
+φₘ = solution_variable(coupledfun, :φₘ)
+d = solution_variable(coupledfun, :d)
+for (u, t) in TimeChoiceIterator(integrator, tspan[1]:dtvis:tspan[2])
+    store_timestep!(io_ep, t, ep_mesh) do file
+        Thunderbolt.store_timestep_field!(file, t, u, φₘ)
+        Thunderbolt.store_timestep_field!(file, t, stretch.dh, stretch.values, :λ)
+    end
+    store_timestep!(io_mech, t, mech_mesh) do file
+        Thunderbolt.store_timestep_field!(file, t, u, d)
+        Thunderbolt.store_timestep_field!(file, t, calcium.dh, calcium.values, :Ca)
+    end
+end;</code></pre><div class="admonition is-success" id="Tip-f0283759b04504a6"><header class="admonition-header">Tip<a class="admonition-anchor" href="#Tip-f0283759b04504a6" title="Permalink"></a></header><div class="admonition-body"><p>Setting <code>Gₛ = 0.0</code> in the cell model switches the mechano-electric feedback off. Comparing the two simulations shows that the stretch activated current depolarizes the tissue ahead of the wave, so that the bar is activated earlier.</p></div></div><h2 id="References"><a class="docs-heading-anchor" href="#References">References</a><a id="References-1"></a><a class="docs-heading-anchor-permalink" href="#References" title="Permalink"></a></h2><div class="citation noncanonical"><dl><dt>[5]</dt><dd><div>R. R. Aliev and A. V. Panfilov. <em>A Simple Two-Variable Model of Cardiac Excitation</em>. Chaos, Solitons &amp; Fractals <strong>7</strong>, 293–301 (1996).</div></dd><dt>[6]</dt><dd><div>M. P. Nash and A. V. Panfilov. <em>Electromechanical Model of Excitable Tissue to Study Reentrant Cardiac Arrhythmias</em>. Progress in Biophysics and Molecular Biology <strong>85</strong>, 501–522 (2004).</div></dd><dt>[7]</dt><dd><div>A. V. Panfilov, R. H. Keldermann and M. P. Nash. <em>Self-Organized Pacemakers in a Coupled Reaction-Diffusion-Mechanics System</em>. <a href="https://doi.org/10.1103/PhysRevLett.95.258104">Physical Review Letters <strong>95</strong>, 258104</a> (2005).</div></dd></dl></div><h2 id="em-tutorial_simple-electromechanics-plain-program"><a class="docs-heading-anchor" href="#em-tutorial_simple-electromechanics-plain-program">Plain program</a><a id="em-tutorial_simple-electromechanics-plain-program-1"></a><a class="docs-heading-anchor-permalink" href="#em-tutorial_simple-electromechanics-plain-program" title="Permalink"></a></h2><p>Here follows a version of the program without any comments. The file is also available here: <a href="../em01_simple-electromechanics.jl"><code>em01_simple-electromechanics.jl</code></a>.</p><pre><code class="language-julia hljs">using Thunderbolt, LinearSolve, StaticArrays, OrdinaryDiffEqOperatorSplitting
+
+corners = (Vec((0.0, 0.0, 0.0)), Vec((10.0, 1.0, 1.0)))
+ep_mesh = generate_mesh(Tetrahedron, (40, 4, 4), corners...)
+mech_mesh = generate_mesh(Hexahedron, (10, 2, 2), corners...);
+
+microstructure = ConstantCoefficient(
+    OrthotropicMicrostructure(Vec((1.0, 0.0, 0.0)), Vec((0.0, 1.0, 0.0)), Vec((0.0, 0.0, 1.0))),
+);
+
+cell_model = Thunderbolt.StretchActivatedAlievPanfilovModel(;
+    ap = Thunderbolt.AlievPanfilovModel(a = 0.15),
+    Gₛ = 1.0,
+);
+
+stimulation_protocol = Thunderbolt.AnalyticalTransmembraneStimulationProtocol(
+    AnalyticalCoefficient(
+        (x, t) -&gt; x[1] &lt; 0.5 &amp;&amp; t &lt; 2.0 ? 0.5 : 0.0,
+        CartesianCoordinateSystem(ep_mesh),
+    ),
+    [SVector((0.0, 2.1))],
+);
+
+stretch = DofFieldCoefficient(ep_mesh, :λ =&gt; LagrangeCollection{1}())
+fill!(stretch.values, 1.0);
+ep_model = ReactionDiffusionSplit(
+    MonodomainModel(
+        ConstantCoefficient(1.0),
+        ConstantCoefficient(1.0),
+        ConstantCoefficient(SymmetricTensor{2, 3}((0.1, 0.0, 0.0, 0.02, 0.0, 0.02))),
+        stimulation_protocol,
+        cell_model,
+        (; λ = stretch),
+        :φₘ,
+        :s,
+    ),
+);
+ep_discretization = FiniteElementDiscretization(Dict(:φₘ =&gt; LagrangeCollection{1}()));
+
+calcium = DofFieldCoefficient(mech_mesh, :Ca =&gt; LagrangeCollection{1}());
+
+mech_model = QuasiStaticModel(
+    :d,
+    ActiveStressModel(
+        Guccione1991PassiveModel(),
+        SimpleActiveStress(; Tmax = 10.0),
+        CaDrivenInternalSarcomereModel(ConstantStretchModel(), calcium),
+        microstructure,
+    ),
+);
+
+clamp(facetset) = Dirichlet(:d, getfacetset(mech_mesh, facetset), (x, t) -&gt; zero(x), [1, 2, 3])
+mech_discretization = FiniteElementDiscretization(
+    Dict(:d =&gt; LagrangeCollection{1}()^3);
+    dbcs = [clamp(&quot;left&quot;), clamp(&quot;right&quot;)],
+);
+
+model = ElectromechanicsModel(
+    ep_model,
+    mech_model,
+    (stretch =&gt; FiberStretch(:d, microstructure), calcium =&gt; (:s, :Ca)),
+);
+
+coupledfun =
+    semidiscretize(model, (ep_discretization, mech_discretization), (ep_mesh, mech_mesh));
+
+ep_timestepper = LieTrotterGodunov((
+    BackwardEulerSolver(inner_solver = KrylovJL_CG(atol = 1e-8, rtol = 1e-7)),
+    ForwardEulerCellSolver(),
+));
+
+mech_timestepper = HomotopyPathSolver(
+    NewtonRaphsonSolver(max_iter = 10, inner_solver = LinearSolve.UMFPACKFactorization()),
+);
+timestepper = LieTrotterGodunov((ep_timestepper, mech_timestepper));
+
+dt = TreeOption(coupledfun, 1.0)
+dt[1] .= 0.25
+dtvis = 10.0
+tspan = (0.0, 500.0);
+
+u₀ = create_initial_condition(coupledfun)
+problem = OperatorSplittingProblem(coupledfun, u₀, tspan)
+integrator = init(problem, timestepper; dt, verbose = false);
+
+io_ep = ParaViewWriter(&quot;EM01_electrophysiology&quot;)
+io_mech = ParaViewWriter(&quot;EM01_mechanics&quot;)
+φₘ = solution_variable(coupledfun, :φₘ)
+d = solution_variable(coupledfun, :d)
+for (u, t) in TimeChoiceIterator(integrator, tspan[1]:dtvis:tspan[2])
+    store_timestep!(io_ep, t, ep_mesh) do file
+        Thunderbolt.store_timestep_field!(file, t, u, φₘ)
+        Thunderbolt.store_timestep_field!(file, t, stretch.dh, stretch.values, :λ)
+    end
+    store_timestep!(io_mech, t, mech_mesh) do file
+        Thunderbolt.store_timestep_field!(file, t, u, d)
+        Thunderbolt.store_timestep_field!(file, t, calcium.dh, calcium.values, :Ca)
+    end
+end;</code></pre><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../ep06_pacemaker/">« EP06: Pacemakers (TODO)</a><a class="docs-footer-nextpage" href="../../topics/">Overview »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.19.0 on <span class="colophon-date" title="Wednesday 16 December 2026 13:12">Wednesday 16 December 2026</span>. Using Julia version 1.12.7.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
