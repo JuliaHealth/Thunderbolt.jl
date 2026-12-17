@@ -1101,15 +1101,13 @@ function _semidiscretize(
 
         fqrc = _get_facet_quadrature_from_discretization(discretization, form_name)
 
-        integrators[name] =
-            _model_integrator(model, get_field_variable_names(model), qrc, fqrc)
+        integrators[name] = _model_integrator(model, get_field_variable_names(model), qrc, fqrc)
     end
     _add_algebraic_variables!(dh, shared_algebraic_variables)
     _add_algebraic_variables!(dh, algebraic_variables(algebraic_model))
     close!(dh)
 
-    integrator =
-        _with_algebraic_term(NonlinearMultiDomainIntegrator(integrators), algebraic_model)
+    integrator = _with_algebraic_term(NonlinearMultiDomainIntegrator(integrators), algebraic_model)
     lvh = setup_internal_variable_handler(integrator, dh)
 
     ch = ConstraintHandler(dh)

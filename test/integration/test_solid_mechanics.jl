@@ -1287,7 +1287,7 @@ end
     w      = Thunderbolt.stage_weights(sf)
     J      = Thunderbolt.getJ(op)
     r      = zeros(Thunderbolt.FerriteOperators.residual_size(op))
-    lsc    = stage.nlsolver.local_solver_cache
+    lsc    = only(stage.nlsolver.local_solver_cache)
 
     @test Thunderbolt.condense_internal!(op, w, states, p, ctx).converged
 

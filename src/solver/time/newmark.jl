@@ -206,9 +206,8 @@ function _nonzero_positions(J::SparseMatrixCSC, M::SparseMatrixCSC)
     for col in axes(M, 2), k in nzrange(M, col)
         range = nzrange(J, col)
         i = searchsortedfirst(view(Jrows, range), Mrows[k])
-        i ≤ length(range) && Jrows[range[i]] == Mrows[k] || error(
-            "The mass matrix has the entry ($(Mrows[k]), $col), which the tangent has not.",
-        )
+        i ≤ length(range) && Jrows[range[i]] == Mrows[k] ||
+            error("The mass matrix has the entry ($(Mrows[k]), $col), which the tangent has not.")
         positions[k] = range[i]
     end
     return positions
@@ -216,7 +215,7 @@ end
 _nonzero_positions(J::BlockMatrix, M::BlockMatrix) = map(_nonzero_positions, blocks(J), blocks(M))
 
 # J ← J + α M
-function _add_scaled!(J, M, α, positions::Vector{Int})
+function _add_scaled!(J, M, α, positions)
     Jnz = nonzeros(J)
     Mnz = nonzeros(M)
     @inbounds for (k, position) in pairs(positions)
@@ -224,12 +223,8 @@ function _add_scaled!(J, M, α, positions::Vector{Int})
     end
     return nothing
 end
-_add_scaled!(J::BlockMatrix, M::BlockMatrix, α, positions) = foreach(
-    (Jb, Mb, p) -> _add_scaled!(Jb, Mb, α, p),
-    blocks(J),
-    blocks(M),
-    positions,
-)
+_add_scaled!(J::BlockMatrix, M::BlockMatrix, α, positions) =
+    foreach((Jb, Mb, p) -> _add_scaled!(Jb, Mb, α, p), blocks(J), blocks(M), positions)
 
 # a(u) = (u - ũ)/c, on the displacement dofs. `u` carries the algebraic unknowns and the condensed
 # internal variables behind them, which have no acceleration.

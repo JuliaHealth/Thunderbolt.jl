@@ -642,8 +642,7 @@ end
         @test Thunderbolt.FerriteOperators.algebraic_items(
             Thunderbolt._algebraic_term(f.integrator, dh),
             dh,
-        ) ==
-              [collect((n_d+1):ndofs(dh))]
+        ) == [collect((n_d+1):ndofs(dh))]
     end
 
     pdof = only(algebraic_dofs(dh, :pₗᵥ))

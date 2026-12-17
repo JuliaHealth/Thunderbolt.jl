@@ -659,8 +659,8 @@ end
 # `chamber_volume` rejects it here instead.
 _tied_chamber_symbols(op) = unique!(
     Symbol[
-        term.facet_model.pressure_symbol for term in _facet_terms(op.integrator) if
-        term.facet_model isa Pressure3D0DVolumeCoupler
+        term.facet_model.pressure_symbol for
+        term in _facet_terms(op.integrator) if term.facet_model isa Pressure3D0DVolumeCoupler
     ],
 )
 
