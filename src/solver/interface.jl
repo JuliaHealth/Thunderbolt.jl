@@ -13,23 +13,21 @@ _linear_solver(alg) = alg
 _linear_solver(solver::AbstractSolver) = _linear_solver(solver.inner_solver)
 
 """
-    _stage_strategy(strategy, integrator, dh, ch, solver)
+    _stage_strategy(strategy, dh, ch, solver)
 
-The assembly strategy of the stage operator `solver` builds from `integrator` over `dh`.
+The assembly strategy of the stage operator `solver` builds over `dh`.
 
-It is `strategy` unless a term of `integrator` declares [`algebraic_couplings`](@ref) or the linear
-solver of `solver` asks for a block layout ([`linear_block_sizes`](@ref)). In that case the operator
-specification is rebuilt with both, keeping the scheduling and the device of `strategy`.
+It is `strategy` unless `dh` carries algebraic variables or the linear solver of `solver` asks for a
+block layout ([`linear_block_sizes`](@ref)). In that case the operator specification is rebuilt with
+the constraints of `ch` and the layout, keeping the scheduling and the device of `strategy`.
 """
-function _stage_strategy(strategy, integrator, dh, ch, solver)
-    couplings =
-        Tuple(c for term in _coupling_terms(integrator) for c in algebraic_couplings(term, dh))
+function _stage_strategy(strategy, dh, ch, solver)
     block_sizes = linear_block_sizes(_linear_solver(solver), dh)
-    isempty(couplings) && block_sizes === nothing && return strategy
+    _has_algebraic_variables(dh) || block_sizes !== nothing || return strategy
     spec = FerriteOperators.operator_specification(strategy.form)
     spec isa StandardOperatorSpecification || return strategy
     shared = (;
-        algebraic_couplings = (spec.algebraic_couplings..., couplings...),
+        algebraic_couplings = spec.algebraic_couplings,
         constraint_handler = something(spec.constraint_handler, ch),
         sparsity_entries = spec.sparsity_entries,
     )

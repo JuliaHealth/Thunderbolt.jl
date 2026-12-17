@@ -40,11 +40,7 @@ check_internal_variables_are_rate_free(f) = nothing
 check_internal_variables_are_rate_free(f::QuasiStaticFunction) =
     foreach(_check_model_is_rate_free, _volume_models(get_volume_integrator(f)))
 
-# Unknown integrator types deliberately have no fallback here: silently skipping the check would be
-# worse than the `MethodError`.
-_volume_models(integrator::NonlinearIntegrator) = (integrator.volume_model,)
-_volume_models(integrator::NonlinearMultiDomainIntegrator2) =
-    (subintegrator.volume_model for subintegrator in values(integrator.subintegrators))
+_volume_models(integrator) = (term.volume_model for (_, term) in _cell_terms(integrator))
 
 """
     check_weak_boundary_conditions_are_rate_free(f)
@@ -58,17 +54,10 @@ Without this the combination fails inside the assembly loop, where the message i
 """
 check_weak_boundary_conditions_are_rate_free(f) = nothing
 check_weak_boundary_conditions_are_rate_free(f::QuasiStaticFunction) =
-    foreach(_check_facet_model_is_rate_free, _facet_models(get_volume_integrator(f)))
+    foreach(_facet_terms(get_volume_integrator(f))) do term
+        _check_facet_model_is_rate_free(term.facet_model)
+    end
 
-_facet_models(integrator::NonlinearIntegrator) = (integrator.facet_model,)
-_facet_models(integrator::NonlinearMultiDomainIntegrator2) =
-    (subintegrator.facet_model for subintegrator in values(integrator.subintegrators))
-
-# A facet model is either one boundary condition or a tuple of them. Anything else -- a wrapper this
-# check does not know -- is passed over rather than guessed at; the assembly still refuses it, only
-# less legibly.
-_check_facet_model_is_rate_free(facet_model::Tuple) =
-    foreach(_check_facet_model_is_rate_free, facet_model)
 _check_facet_model_is_rate_free(bc::ConsistencyCheckWeakBoundaryCondition) =
     _check_facet_model_is_rate_free(bc.bc)
 _check_facet_model_is_rate_free(bc) = nothing
@@ -107,7 +96,7 @@ counterpart of [`check_internal_variables_are_rate_free`](@ref) for the rows out
 """
 check_algebraic_term_is_rate_free(f) = nothing
 check_algebraic_term_is_rate_free(f::QuasiStaticFunction) =
-    _check_algebraic_term_is_rate_free(get_volume_integrator(f).algebraic_model)
+    _check_algebraic_term_is_rate_free(_algebraic_term(get_volume_integrator(f), f.dh))
 
 _check_algebraic_term_is_rate_free(term) = nothing
 _check_algebraic_term_is_rate_free(term::LumpedCirculationTerm) = error(
@@ -147,7 +136,7 @@ setup_stage_operator(
     local_solver_cache,
     t₀,
 ) = setup_operator(
-    _stage_strategy(get_strategy(f), get_volume_integrator(f), f.dh, getch(f), solver),
+    _stage_strategy(get_strategy(f), f.dh, getch(f), solver),
     _annotate_with_local_solver_cache(get_volume_integrator(f), local_solver_cache),
     f.dh;
     slots = THUNDERBOLT_STAGE_SLOTS,

@@ -16,10 +16,19 @@ function compute_chamber_volume(f::QuasiStaticFunction, u, setname, displacement
     volume = 0.0
     for (sdhi, facets) in _chamber_facets_per_subdofhandler(dh, setname)
         sdh = dh.subdofhandlers[sdhi]
-        qr = _facet_quadrature_rule(integrator, sdh)
+        qr = getquadraturerule(_chamber_facet_term(integrator, sdh, setname).fqrc, sdh)
         volume += _chamber_volume_contribution(sdh, qr, u, facets, displacement_symbol)
     end
     return volume
+end
+
+# The tying term of the chamber surface `setname` which acts on `sdh`.
+function _chamber_facet_term(integrator, sdh, setname)
+    for (name, term) in _terms(integrator)
+        term isa FacetIntegrator{<:Pressure3D0DVolumeCoupler} || continue
+        _acts_on(name, sdh) && term.facet_model.chamber_surface_name == setname && return term
+    end
+    error("The function carries no `Pressure3D0DVolumeCoupler` for the surface \"$setname\".")
 end
 
 _reference_chamber_volume(f::QuasiStaticFunction, setname, displacement_symbol) =

@@ -111,17 +111,6 @@ algebraic_variables(model::Pressure3D0DVolumeCoupler) =
     model.flow_symbol === nothing ? (model.pressure_symbol,) :
     (model.pressure_symbol, model.flow_symbol)
 
-# The algebraic variables are the facet items' own tail, so the only local systems they enter are the
-# tying facets': the displacement dofs of the cells carrying one, and nothing beyond them.
-algebraic_couplings(model::Pressure3D0DVolumeCoupler, dh) = (
-    FacetCoupling(
-        getfacetset(get_grid(dh), model.chamber_surface_name);
-        algebraic_coupling = Tuple(
-            (model.displacement_symbol, name) for name in algebraic_variables(model)
-        ),
-    ),
-)
-
 @concrete struct Pressure3D0DVolumeCouplerCache <: AbstractSurfaceElementCache
     fv
     displacement_range
@@ -132,6 +121,16 @@ algebraic_couplings(model::Pressure3D0DVolumeCoupler, dh) = (
     # subdomain's augmented tail, and the subdomains differ in `ndofs_per_cell`.
     pressure_symbol
 end
+
+# `positions` are those of the pressure and, if the term carries its row, of the flow.
+FerriteOperators.with_global_dof_positions(cache::Pressure3D0DVolumeCouplerCache, positions) =
+    Pressure3D0DVolumeCouplerCache(
+        cache.fv,
+        cache.displacement_range,
+        first(positions),
+        cache.flow_index === nothing ? nothing : last(positions),
+        cache.pressure_symbol,
+    )
 
 duplicate_for_device(device, cache::Pressure3D0DVolumeCouplerCache) =
     Pressure3D0DVolumeCouplerCache(
@@ -156,28 +155,20 @@ FerriteOperators.facet_items(model::Pressure3D0DVolumeCoupler, sdh::SubDofHandle
     getfacetset(get_grid(sdh.dh), model.chamber_surface_name),
 )
 
-"""
-    setup_facet_item_cache(model::Pressure3D0DVolumeCoupler, qr, sdh, global_dof_range)
-
-The coupling cache for one chamber on one subdomain, with `global_dof_range` naming where that
-chamber's algebraic variables sit in the augmented local system `[celldofs(cell); global dofs]`.
-
-The range is a parameter because several chambers may share a subdomain's tail, and only the
-integrator holding all of them knows their order.
-"""
+# The coupling cache for one chamber on one subdomain, with the chamber's algebraic variables behind
+# the dofs of the cell.
 function FerriteOperators.setup_facet_item_cache(
     model::Pressure3D0DVolumeCoupler,
     qr::FacetQuadratureRule,
     sdh::SubDofHandler,
-    global_dof_range,
 )
     ip     = Ferrite.getfieldinterpolation(sdh, model.displacement_symbol)
     ip_geo = geometric_subdomain_interpolation(sdh)
     return Pressure3D0DVolumeCouplerCache(
         FacetValues(qr, ip, ip_geo),
         dof_range(sdh, model.displacement_symbol),
-        first(global_dof_range),
-        model.flow_symbol === nothing ? nothing : last(global_dof_range),
+        ndofs_per_cell(sdh) + 1,
+        model.flow_symbol === nothing ? nothing : ndofs_per_cell(sdh) + 2,
         model.pressure_symbol,
     )
 end
@@ -212,7 +203,7 @@ Algebraic term closing the chamber rows of the [`Pressure3D0DVolumeCoupler`](@re
 
 `volumes` may be overwritten at any time, e.g. by a [`ParameterSynchronizer`](@ref).
 """
-struct PrescribedChamberVolumes{V <: AbstractVector}
+struct PrescribedChamberVolumes{V <: AbstractVector} <: AbstractAlgebraicTerm
     pressure_symbols::Vector{Symbol}
     volumes::V
 end
@@ -264,7 +255,7 @@ itself, `r[c] = dₜc - f(c, p, t)`, reading the rate from the `v` slot.
 With `constrain_flow` it also closes the rows of the second multipliers `μ` of the couplers with the
 rates of these volumes, `r[μₖ] -= dₜc[Vₖ]`.
 """
-struct LumpedCirculationTerm{M <: AbstractLumpedCirculatoryModel}
+struct LumpedCirculationTerm{M <: AbstractLumpedCirculatoryModel} <: AbstractAlgebraicTerm
     model::M
     # The 3D chamber pressures, in coupler order.
     pressure_symbols::Vector{Symbol}
@@ -346,13 +337,6 @@ _item_symbols(term::LumpedCirculationTerm) =
 
 FerriteOperators.algebraic_items(term::LumpedCirculationTerm, dh::DofHandler) =
     [Int[only(algebraic_dofs(dh, name)) for name in _item_symbols(term)]]
-
-function algebraic_couplings(term::LumpedCirculationTerm, dh)
-    names = _item_symbols(term)
-    return (
-        AlgebraicCoupling(; algebraic_coupling = [a => b for a in names, b in names if a != b]),
-    )
-end
 
 function algebraic_rate!(rate, term::LumpedCirculationTerm, dh, u, t)
     (; model, pressure_symbols, pressure_slots) = term
@@ -673,14 +657,10 @@ end
 # The chambers an operator's tying facets serve. A reduction for a symbol none of them names would
 # come back as a silent zero -- every facet declining is a legitimate empty sum to the engine -- so
 # `chamber_volume` rejects it here instead.
-_chamber_symbols(cache) = ()
-_chamber_symbols(cache::Pressure3D0DVolumeCouplerCache) = (cache.pressure_symbol,)
-_chamber_symbols(cache::FerriteOperators.CompositeFacetItemCache) =
-    Tuple(sym for inner in cache.inner_caches for sym in _chamber_symbols(inner))
 _tied_chamber_symbols(op) = unique!(
     Symbol[
-        sym for sc in get_subdomain_caches(op) if sc.domain isa FacetItemDomain for
-        sym in _chamber_symbols(sc.domain.element)
+        term.facet_model.pressure_symbol for term in _facet_terms(op.integrator) if
+        term.facet_model isa Pressure3D0DVolumeCoupler
     ],
 )
 

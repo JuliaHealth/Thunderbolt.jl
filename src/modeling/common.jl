@@ -148,16 +148,7 @@ constraints of [`constraint_dofs`](@ref), one per constraint and in that order. 
 """
 constraint_rate_dofs(term, dh) = Int[]
 
-"""
-    algebraic_couplings(term, dh) -> collection of Ferrite coupling descriptors
-
-The matrix entries `term` writes outside the sparsity pattern of the cells, e.g. a `FacetCoupling`
-between a field and an algebraic variable. Defaults to none.
-"""
-algebraic_couplings(term, dh) = ()
-
-# A model's facet terms as a tuple. A single term may be given unwrapped, and a solver-side
-# annotation wrapping the collection is transparent here.
+# A model's facet terms as a tuple. A single term may be given unwrapped.
 _facet_model_tuple(facet_models::Tuple) = facet_models
 _facet_model_tuple(facet_model) = (facet_model,)
 

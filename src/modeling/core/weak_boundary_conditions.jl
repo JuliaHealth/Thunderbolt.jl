@@ -214,14 +214,10 @@ FerriteOperators.provides_analytic(
 # displacement-only boundary condition contributes nothing to it.
 @inline _u_weight(weights::NamedTuple) = haskey(weights, :u) ? weights.u : false
 
-# `global_dof_range` is the slice of the facet items' global-dof tail this term owns, which for a weak
-# boundary condition is empty -- it is a parameter of the hook, not of this family. The same holds for
-# the two `setup_facet_item_cache` methods below.
 function FerriteOperators.setup_facet_item_cache(
     facet_model::AbstractWeakBoundaryCondition,
     qr::FacetQuadratureRule,
     sdh::SubDofHandler,
-    global_dof_range = (),
 )
     field_name = field_name_of_weak_boundary_condition(facet_model, sdh)
     ip         = Ferrite.getfieldinterpolation(sdh, field_name)
@@ -876,7 +872,6 @@ function FerriteOperators.setup_facet_item_cache(
     facet_model::AbstractViscousWeakBoundaryCondition,
     qr::FacetQuadratureRule,
     sdh::SubDofHandler,
-    global_dof_range = (),
 )
     field_name = field_name_of_weak_boundary_condition(facet_model, sdh)
     ip         = Ferrite.getfieldinterpolation(sdh, field_name)
@@ -1013,14 +1008,13 @@ function FerriteOperators.setup_facet_item_cache(
     ccc::ConsistencyCheckWeakBoundaryCondition,
     qr::FacetQuadratureRule,
     sdh::SubDofHandler,
-    global_dof_range = (),
 )
     # The scratch is the local system the referee differences over, which for a weak boundary
     # condition is its owning cell's -- the family's global-dof tail is empty for everything this
     # referee wraps.
     N = ndofs_per_cell(sdh)
     return ConsistencyCheckWeakBoundaryConditionCache(
-        FerriteOperators.setup_facet_item_cache(ccc.bc, qr, sdh, global_dof_range),
+        FerriteOperators.setup_facet_item_cache(ccc.bc, qr, sdh),
         zeros(N, N),
         zeros(N),
         zeros(N),

@@ -274,7 +274,7 @@ end
 function solution_variables(f::AbstractSolidMechanicsFunction)
     vars = append!(
         _field_variables(f.dh),
-        _algebraic_variables(f.dh, get_volume_integrator(f).algebraic_model),
+        _algebraic_variables(f.dh, _algebraic_term(get_volume_integrator(f), f.dh)),
     )
     ndofs(f.lvh) == 0 && return vars
     for sdh in f.dh.subdofhandlers
@@ -283,8 +283,15 @@ function solution_variables(f::AbstractSolidMechanicsFunction)
     return merge_and_check_unique(vars)
 end
 
-_internal_state_variables(f, integrator::NonlinearIntegrator, sdh) =
-    _internal_state_variables(f, integrator, integrator.volume_model, sdh)
+# The internal state of the cell terms which act on `sdh`.
+function _internal_state_variables(f::AbstractSolidMechanicsFunction, integrator, sdh)
+    vars = SolutionVariable[]
+    for (name, term) in _cell_terms(integrator)
+        _acts_on(name, sdh) || continue
+        append!(vars, _internal_state_variables(f, term, term.volume_model, sdh))
+    end
+    return vars
+end
 
 function _internal_state_variables(
     f::AbstractSolidMechanicsFunction,
@@ -325,22 +332,6 @@ function _internal_state_variables(
         components = collect((offset+1):(offset+info.size))
         push!(vars, LocalStateVariable(info.name, material_model, points, components, nothing))
         offset += info.size
-    end
-    return vars
-end
-
-function _internal_state_variables(
-    f::AbstractSolidMechanicsFunction,
-    integrator::NonlinearMultiDomainIntegrator2,
-    sdh,
-)
-    vars = SolutionVariable[]
-    for (name, set) in sdh.dh.grid.volumetric_subdomains
-        # First, check if the subdomain at hand is used by the integrator
-        haskey(integrator.subintegrators, name) || continue
-        # Then check if the subdofhandler is part of the subdomain
-        first(sdh.cellset) ∈ getcellset(sdh.dh.grid, name) || continue
-        append!(vars, _internal_state_variables(f, integrator.subintegrators[name], sdh))
     end
     return vars
 end

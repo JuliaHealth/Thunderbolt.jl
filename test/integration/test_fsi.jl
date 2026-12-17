@@ -8,7 +8,7 @@ using DynamicQuantities
 # cannot become ambiguous with it.
 import BlockArrays: BlockMatrix, blocklengths, blocks
 import SciMLIterators: TimeChoiceIterator
-import SparseArrays: SparseMatrixCSC, nnz, nzrange
+import SparseArrays: SparseMatrixCSC, nnz, nzrange, rowvals
 import Tensors: Tensors, Tensor, det, tdot, tr, ⊗
 include(joinpath(@__DIR__, "..", "testfixtures.jl"))
 
@@ -32,6 +32,9 @@ function calcium_profile_function(x::LVCoordinate, t_global)
         return 0.0
     end
 end
+
+# The volume buffer of the term closing the chamber rows of the split's 3D function.
+prescribed_volumes(f) = Thunderbolt._algebraic_term(f.integrator, f.dh).volumes
 
 # The single-chamber ideal LV, built once and shared by every testset in this file: what the operator
 # testsets pin is then the model that is solved, not a look-alike.
@@ -210,7 +213,7 @@ end
     probe = ideal_lv_3d0d_splitform(Thunderbolt.DummyLumpedCircuitModel(t -> 0.0), coupler)
     f = probe.functions[1]
     # The 3D problem starts from the volume its undeformed mesh encloses.
-    V₀ = only(f.integrator.algebraic_model.volumes)
+    V₀ = only(prescribed_volumes(f))
 
     T, Δt = 4.0, 1.0
     smoothstep(τ) = (τ = clamp(τ, 0.0, 1.0); τ * τ * (3 - 2τ))
@@ -327,7 +330,7 @@ function solve_coupled(material)
     # The circuit states come with their defaults.
     u₀ = create_initial_condition(splitform)
     # Start the chamber a little below the mesh's own volume.
-    setvariable!(u₀, splitform, :Vₗᵥ, 0.995 * only(f.integrator.algebraic_model.volumes))
+    setvariable!(u₀, splitform, :Vₗᵥ, 0.995 * only(prescribed_volumes(f)))
 
     timestepper = LieTrotterGodunov((
         HomotopyPathSolver(
@@ -396,7 +399,7 @@ end
     u₀ = create_initial_condition(splitform)
     V³ᴰ = Thunderbolt.chamber_volume(op, :pₗᵥ, u₀[OS.get_solution_indices(splitform, 1)])
     @test only(getvariable(u₀, splitform, :Vₗᵥ)) ≈ V³ᴰ rtol = 1e-12
-    @test only(f.integrator.algebraic_model.volumes) ≈ V³ᴰ rtol = 1e-12
+    @test only(prescribed_volumes(f)) ≈ V³ᴰ rtol = 1e-12
 
     # Every other circuit state keeps the default of the circuit.
     circuit = zeros(12)
@@ -489,7 +492,7 @@ function single_chamber_state(; seed = 42)
     n_chambers = length(f.dh.algebraic_names)
     u = 0.05 .* (_pinned_uniform(n, seed) .- 0.5)
     u[(n-n_chambers+1):n] .= PINNED_PRESSURE
-    f.integrator.algebraic_model.volumes .= PINNED_V⁰ᴰ
+    prescribed_volumes(f) .= PINNED_V⁰ᴰ
 
     evaluation = Thunderbolt._homotopy_stage_evaluation(f, PINNED_T)
     return (; f, op, u, p = evaluation.p, ctx = evaluation.ctx, pressure_symbol = :pₗᵥ, n_chambers)
@@ -636,7 +639,10 @@ end
         @test [only(algebraic_dofs(dh, symbol)) for symbol in symbols] == n_d + 1 .+ (1:nc)
         @test Thunderbolt.solution_indices(f, :Vₗᵥ) == algebraic_dofs(dh, :Vₗᵥ)
         # One algebraic item owns every row outside the mesh.
-        @test Thunderbolt.FerriteOperators.algebraic_items(f.integrator, dh) ==
+        @test Thunderbolt.FerriteOperators.algebraic_items(
+            Thunderbolt._algebraic_term(f.integrator, dh),
+            dh,
+        ) ==
               [collect((n_d+1):ndofs(dh))]
     end
 
@@ -810,7 +816,7 @@ end
         coupler =
             LumpedFluidSolidCoupler([ChamberVolumeCoupling("LVChamberSurface", :V, :p, :pₗᵥ)], :d)
         probe = ideal_lv_3d0d_form(Thunderbolt.DummyLumpedCircuitModel(t -> 0.0), coupler; material)
-        V₀ = only(probe.functions[1].integrator.algebraic_model.volumes)
+        V₀ = only(prescribed_volumes(probe.functions[1]))
         circuit = Thunderbolt.DummyLumpedCircuitModel(t -> V₀ * (1 - 0.002t))
 
         split, u_split = solve_split(circuit, coupler, 3.0, 1.0)
@@ -906,7 +912,7 @@ end
         discretization,
         ideal_lv_mesh,
     )
-    V₀ = only(reference.functions[1].integrator.algebraic_model.volumes)
+    V₀ = only(prescribed_volumes(reference.functions[1]))
     V(t) = V₀ * (1 - 0.002t)
     circuit = Thunderbolt.DummyLumpedCircuitModel(V)
 
@@ -1231,7 +1237,13 @@ end
             @test Thunderbolt.compute_chamber_volume(f.structural, z, "LVChamberSurface", :d) ≈
                   getvariable(u, f, :Vₗᵥ) rtol = 1e-8
             rate = zero(z)
-            Thunderbolt.algebraic_rate!(rate, integrator.algebraic_model, dh, z, 2.0)
+            Thunderbolt.algebraic_rate!(
+                rate,
+                Thunderbolt._algebraic_term(integrator, dh),
+                dh,
+                z,
+                2.0,
+            )
             @test chamber_flow(f, u) ≈ rate[only(algebraic_dofs(dh, :Vₗᵥ))] rtol = 1e-5
         end
 
@@ -1452,15 +1464,21 @@ end
         end
         @test dh.algebraic_names == collect(state.pressure_symbols)
         @test state.pressure_dofs == state.n_u .+ (1:n_chambers)
-        # Every subdomain's facet items see the same tail, in the same order -- and the cell sweep of
-        # the same subdomain sees none of it.
+        # A subdomain's facet items see the pressures of the chambers it touches -- and the cell sweep
+        # of the same subdomain sees none of them.
         for sdh in dh.subdofhandlers
+            touched = [
+                any(facet -> facet[1] ∈ sdh.cellset, getfacetset(dh.grid, name)) for
+                name in state.chamber_surface_names
+            ]
             @test Thunderbolt.FerriteOperators.facet_item_global_dofs(integrator, sdh) ==
-                  state.pressure_dofs
+                  state.pressure_dofs[touched]
             @test isempty(Thunderbolt.FerriteOperators.global_dofs(integrator, sdh))
         end
-        @test Thunderbolt.FerriteOperators.algebraic_items(integrator, dh) ==
-              [[dof] for dof in state.pressure_dofs]
+        @test Thunderbolt.FerriteOperators.algebraic_items(
+            Thunderbolt._algebraic_term(integrator, dh),
+            dh,
+        ) == [[dof] for dof in state.pressure_dofs]
         # ... and the function publishes them by name.
         for (symbol, dof) in zip(state.pressure_symbols, state.pressure_dofs)
             @test Thunderbolt.solution_indices(state.f, symbol) == dof:dof
@@ -1514,14 +1532,16 @@ end
     end
 
     @testset "coupling sparsity is each tying surface" begin
-        # One `FacetCoupling` per chamber: the pressure column carries the displacement dofs of the
-        # cells owning one of ITS tying facets, plus its own diagonal, and nothing of the rest of
-        # the mesh.
+        # The pressure column carries the displacement dofs of the cells owning one of ITS tying
+        # facets and nothing of the rest of the mesh. The plate touches both chambers, so its facet
+        # items carry both pressures and the two columns also hold each other's row.
         for (i, name) in enumerate(state.chamber_surface_names)
             adjacent = unique!(
                 reduce(vcat, [celldofs(dh, facet[1]) for facet in getfacetset(dh.grid, name)]),
             )
-            @test length(nzrange(state.op.J, state.pressure_dofs[i])) == length(adjacent) + 1
+            rows = rowvals(state.op.J)[nzrange(state.op.J, state.pressure_dofs[i])]
+            @test filter(≤(state.n_u), rows) == sort(adjacent)
+            @test filter(>(state.n_u), rows) == state.pressure_dofs
             @test length(adjacent) < state.n_u
         end
     end
@@ -1580,7 +1600,6 @@ end
         solver = HomotopyPathSolver(NewtonRaphsonSolver())
         @test Thunderbolt._stage_strategy(
             Thunderbolt.get_strategy(plain),
-            plain.integrator,
             plain.dh,
             plain.ch,
             solver,

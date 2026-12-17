@@ -292,65 +292,30 @@ function _setup_local_solver_cache(
 )
     return _setup_local_solver_cache(local_solver, model.material_model, dh, lvh, cellset)
 end
-function _setup_local_solver_cache(
-    local_solver::GenericLocalNonlinearSolver,
-    integrator::NonlinearIntegrator,
-    dh,
-    lvh,
-)
-    return _setup_local_solver_cache(local_solver, integrator.volume_model, dh, lvh, nothing)
-end
-function _setup_local_solver_cache(
-    local_solver::GenericLocalNonlinearSolver,
-    integrator::NonlinearMultiDomainIntegrator2,
-    dh,
-    lvh,
-)
+# One cache per cell term, in `_cell_terms` order. Each subdomain reports into its own store, since
+# the number of condensed unknowns per quadrature point is a property of its material.
+function _setup_local_solver_cache(local_solver::GenericLocalNonlinearSolver, integrator, dh, lvh)
     grid = get_grid(dh)
-    return map(collect(integrator.subintegrators)) do (name, subintegrator)
-        # Each subdomain reports into its own store, since the number of condensed unknowns per
-        # quadrature point -- and hence the layout -- is a property of that subdomain's material.
-        _setup_local_solver_cache(
-            local_solver,
-            subintegrator.volume_model,
-            dh,
-            lvh,
-            getcellset(grid, name),
-        )
+    return map(_cell_terms(integrator)) do (name, term)
+        cellset = name === nothing ? nothing : getcellset(grid, name)
+        _setup_local_solver_cache(local_solver, term.volume_model, dh, lvh, cellset)
     end
 end
 
-function _annotate_with_local_solver_cache(integrator::NonlinearIntegrator, local_solver_cache)
-    (; volume_model, facet_model) = integrator
-    return NonlinearIntegrator(
-        LocalSolverCacheAnnotation(volume_model, local_solver_cache),
-        # The inner model is volume only per construction, so facets have no local solve.
-        LocalSolverCacheAnnotation(facet_model, nothing),
-        integrator.algebraic_model,
-        integrator.syms,
-        integrator.qrc,
-        integrator.fqrc,
-    )
-end
+# A solver without a local solver has no cache for any cell term.
+_local_solver_cache(::Nothing, integrator, name) = nothing
+_local_solver_cache(local_solver_caches, integrator, name) =
+    local_solver_caches[findfirst(((other, _),) -> other == name, _cell_terms(integrator))]
 
-# A solver without a local solver has no cache for any subdomain.
-_subdomain_cache(::Nothing, i) = nothing
-_subdomain_cache(local_solver_caches, i) = local_solver_caches[i]
-
-function _annotate_with_local_solver_cache(
-    integrator::NonlinearMultiDomainIntegrator2,
-    local_solver_cache,
-)
-    return NonlinearMultiDomainIntegrator2(
-        Dict(
-            name => _annotate_with_local_solver_cache(
-                subintegrator,
-                _subdomain_cache(local_solver_cache, i),
-            ) for (i, (name, subintegrator)) in enumerate(integrator.subintegrators)
-        ),
-        integrator.algebraic_model,
-    )
-end
+_annotate_with_local_solver_cache(integrator, local_solver_caches) =
+    _map_cell_terms(integrator) do term, name
+        cache = _local_solver_cache(local_solver_caches, integrator, name)
+        NonlinearIntegrator(
+            LocalSolverCacheAnnotation(term.volume_model, cache),
+            term.syms,
+            term.qrc,
+        )
+    end
 
 """
     setup_local_solver_cache(f, solver)
@@ -376,7 +341,7 @@ setup_local_solver_cache(f::ElastodynamicsFunction, solver::MultiLevelNewtonRaph
 # of the step, so only the local solver cache has to be woven into the integrator here.
 setup_stage_operator(f::QuasiStaticFunction, solver::BackwardEulerSolver, local_solver_cache, t₀) =
     setup_operator(
-        _stage_strategy(get_strategy(f), f.integrator, f.dh, getch(f), solver),
+        _stage_strategy(get_strategy(f), f.dh, getch(f), solver),
         _annotate_with_local_solver_cache(f.integrator, local_solver_cache),
         f.dh;
         slots = THUNDERBOLT_STAGE_SLOTS,
@@ -399,7 +364,7 @@ stage: it is the annotated one, carrying the local solver cache down to the elem
 )
     local_solver_cache = setup_local_solver_cache(f, solver.inner_solver)
     op = setup_stage_operator(f, solver, local_solver_cache, t₀)
-    check_initial_condition(f.integrator.algebraic_model, op, uprev)
+    check_initial_condition(_algebraic_term(f.integrator, f.dh), op, uprev)
 
     # Placeholder parameters of the same type the step function writes, so that the field stays
     # concretely typed across the first assignment.
@@ -674,9 +639,5 @@ function setup_internal_cache(
         sdh,
     )
 end
-
-# The annotation carries solver-owned state into the element caches and leaves the terms it wraps
-# untouched: the facet terms it holds are the ones it was handed, each declaring its own facets.
-_facet_model_tuple(wrapper::AbstractModelAnnotation) = _facet_model_tuple(wrapper.f)
 
 OrdinaryDiffEqCore.is_constant_cache(::BackwardEulerSolverCache) = false

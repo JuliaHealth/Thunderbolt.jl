@@ -34,15 +34,15 @@ import FerriteOperators:
     AbstractGPUDevice,
     AbstractNonlinearIntegrator,
     AbstractCondensedNonlinearIntegrator,
+    NonlinearCompositeIntegrator,
+    NonlinearMultiDomainIntegrator,
     AbstractNonlinearOperator,
     QuadratureRuleCollection,
     getquadraturerule,
     setup_element_cache,
     AbstractVolumetricElementCache,
     AbstractSurfaceElementCache,
-    EmptySurfaceElementCache,
     EmptyVolumetricElementCache,
-    FacetItemDomain,
     update_linearization!,
     evaluate!,
     assemble_cell!,
@@ -95,8 +95,7 @@ import FerriteOperators:
     get_range_for_cell,
     evaluate_quadrature!,
     get_dof_handler,
-    get_strategy,
-    get_subdomain_caches
+    get_strategy
 
 import Unrolled: @unroll
 import FastBroadcast: @..

@@ -553,7 +553,7 @@ end
             end
         end
 
-        # Regression: the boundary hooks of `NonlinearMultiDomainIntegrator2` used to look the
+        # Regression: the boundary hooks of the multi-domain integrator used to look the
         # subdomain name up in the *surface* subdomains, which is a different namespace from the
         # volumetric one its subintegrators are keyed by. They therefore claimed nothing and silently
         # dropped every weak boundary condition.

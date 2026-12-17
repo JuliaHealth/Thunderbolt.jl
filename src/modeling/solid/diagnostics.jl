@@ -206,15 +206,8 @@ the velocity, and a multiphysics one holds fields belonging to other physics ent
 displacement_symbols(f::AbstractSolidMechanicsFunction) =
     _integrator_symbols(get_volume_integrator(f))
 
-_integrator_symbols(integrator::NonlinearIntegrator) = integrator.syms
-_integrator_symbols(integrator::NonlinearMultiDomainIntegrator2) = Tuple(
-    unique(
-        Iterators.flatten(
-            _integrator_symbols(subintegrator) for
-            subintegrator in values(integrator.subintegrators)
-        ),
-    ),
-)
+_integrator_symbols(integrator) =
+    Tuple(unique(Iterators.flatten(term.syms for (_, term) in _cell_terms(integrator))))
 
 """
     DeformationMonitor(; inner_monitor, warn_below = 0.0, qr_order = 2)

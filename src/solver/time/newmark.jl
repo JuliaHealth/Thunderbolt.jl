@@ -137,9 +137,12 @@ velocity; see [LunSim:2006:scm](@cite) for Newmark and α-methods with constrain
 and velocity. Velocity and acceleration are then affine in `u + Δt W μ`, with one column `M⁻¹Gᵀ` in
 `W` per constraint, for the gradient `G` of the constraint at the initial state.
 """
-mutable struct InertiaStageOperator{OpType, MassOpType, VectorType, T} <: AbstractNonlinearOperator
+mutable struct InertiaStageOperator{OpType, MassOpType, PositionsType, VectorType, T} <:
+               AbstractNonlinearOperator
     const op::OpType
     const M::MassOpType
+    # Where the stored entries of `M` sit among those of the matrix of `op`.
+    const mass_positions::PositionsType
     # Displacement at which the acceleration vanishes, written once per step. One entry per
     # displacement dof, which lead the numbering of the stage.
     const ũ::VectorType
@@ -195,15 +198,38 @@ function _add_mass_action!(out, M::BlockMatrix, x, α)
     return out
 end
 
-# J ← J + α M on one sparsity pattern, block by block for a block matrix.
-function _add_scaled!(J, M, α)
+# The index in `nonzeros(J)` of every stored entry of `M`, block by block for a block matrix. The
+# terms of the tangent outside the cells add entries to its pattern which the mass does not have.
+function _nonzero_positions(J::SparseMatrixCSC, M::SparseMatrixCSC)
+    Jrows, Mrows = rowvals(J), rowvals(M)
+    positions = Vector{Int}(undef, nnz(M))
+    for col in axes(M, 2), k in nzrange(M, col)
+        range = nzrange(J, col)
+        i = searchsortedfirst(view(Jrows, range), Mrows[k])
+        i ≤ length(range) && Jrows[range[i]] == Mrows[k] || error(
+            "The mass matrix has the entry ($(Mrows[k]), $col), which the tangent has not.",
+        )
+        positions[k] = range[i]
+    end
+    return positions
+end
+_nonzero_positions(J::BlockMatrix, M::BlockMatrix) = map(_nonzero_positions, blocks(J), blocks(M))
+
+# J ← J + α M
+function _add_scaled!(J, M, α, positions::Vector{Int})
     Jnz = nonzeros(J)
     Mnz = nonzeros(M)
-    @inbounds @.. Jnz = Jnz + α * Mnz
+    @inbounds for (k, position) in pairs(positions)
+        Jnz[position] += α * Mnz[k]
+    end
     return nothing
 end
-_add_scaled!(J::BlockMatrix, M::BlockMatrix, α) =
-    foreach((Jb, Mb) -> _add_scaled!(Jb, Mb, α), blocks(J), blocks(M))
+_add_scaled!(J::BlockMatrix, M::BlockMatrix, α, positions) = foreach(
+    (Jb, Mb, p) -> _add_scaled!(Jb, Mb, α, p),
+    blocks(J),
+    blocks(M),
+    positions,
+)
 
 # a(u) = (u - ũ)/c, on the displacement dofs. `u` carries the algebraic unknowns and the condensed
 # internal variables behind them, which have no acceleration.
@@ -224,7 +250,7 @@ end
 # a sparsity pattern, which is what makes the nonzero-wise update valid.
 function _add_inertia_linearization!(sop::InertiaStageOperator, ∂v)
     J = getJ(sop)
-    _add_scaled!(J, FerriteOperators.operator_payload(sop.M), inv(sop.c))
+    _add_scaled!(J, FerriteOperators.operator_payload(sop.M), inv(sop.c), sop.mass_positions)
     # The columns of the second multipliers: `M Δt W / c` from the inertia and, with the weight `∂v`
     # of the rate slot, the velocity `∂v Δt W` in the rows of the constraint rates. Any other row
     # which reads the rate, such as the one of a dashpot, lacks its entry.
@@ -559,9 +585,8 @@ function setup_stage_operator(
 )
     structural = f.structural
     dh = structural.dh
-    # One strategy for both, because the inertia is added to the tangent entry by entry.
-    strategy =
-        _stage_strategy(get_strategy(f), structural.integrator, dh, getch(structural), solver)
+    # One strategy for both, so that the mass has the layout of the tangent.
+    strategy = _stage_strategy(get_strategy(f), dh, getch(structural), solver)
     op = setup_operator(
         strategy,
         _annotate_with_local_solver_cache(structural.integrator, local_solver_cache),
@@ -580,6 +605,7 @@ function setup_stage_operator(
     return InertiaStageOperator(
         op,
         mass_operator,
+        _nonzero_positions(getJ(op), FerriteOperators.operator_payload(mass_operator)),
         zeros(n),
         zeros(ndofs(dh)),
         one(Float64), # overwritten by the first step
@@ -608,7 +634,7 @@ function setup_solver_cache(
     structural = f.structural
     nfe = ndofs(structural.dh)
     (; β, γ, αₘ, αf) = _scheme_parameters(solver)
-    algebraic_model = structural.integrator.algebraic_model
+    algebraic_model = _algebraic_term(structural.integrator, structural.dh)
     isempty(constraint_dofs(algebraic_model, structural.dh)) ||
         _damps_constraints(solver) ||
         error(
@@ -741,7 +767,7 @@ end
 # per constraint, and `W = M⁻¹Gᵀ`.
 function _initial_constraints(f::ElastodynamicsFunction, stage_op, u₀, v₀, t₀)
     structural = f.structural
-    rows = constraint_dofs(structural.integrator.algebraic_model, structural.dh)
+    rows = constraint_dofs(_algebraic_term(structural.integrator, structural.dh), structural.dh)
     op = stage_op.op
     z, e, states = _initial_stage_states(f, u₀, v₀, t₀)
     e.condensed && condense_internal!(op, e.weights, states, e.p, e.ctx)
@@ -772,7 +798,7 @@ function _project_initial_velocity!(v₀, f::ElastodynamicsFunction, constraints
     dh = f.structural.dh
     u̇ = zeros(ndofs(dh))
     u̇[eachindex(v₀)] .= v₀
-    algebraic_rate!(u̇, f.structural.integrator.algebraic_model, dh, z, t₀)
+    algebraic_rate!(u̇, _algebraic_term(f.structural.integrator, dh), dh, z, t₀)
     v₀ .-= W * ((Gᵀ' * W) \ (∂g * u̇))
     return v₀
 end
@@ -894,7 +920,7 @@ function perform_step!(f::ElastodynamicsFunction, cache::NewmarkSolverCache, t, 
     dh = f.structural.dh
     algebraic = (length(d)+1):ndofs(dh)
     fill!(view(uᵥ, algebraic), 0)
-    algebraic_rate!(uᵥ, f.structural.integrator.algebraic_model, dh, zprev, t)
+    algebraic_rate!(uᵥ, _algebraic_term(f.structural.integrator, dh), dh, zprev, t)
     @inbounds @views @.. uᵥ[algebraic] = zprev[algebraic] + (1 - β / γ) * Δt * uᵥ[algebraic]
     set_stage_parameters!(
         stage_function,

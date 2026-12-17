@@ -701,22 +701,6 @@ function _exchange_synchronizer(
 end
 
 """
-    _setup_internal_variable_handler(integrator, dh)
-
-Build the [`InternalVariableHandler`](@ref) for `integrator` using `FerriteOperators`, rather than
-laying the condensed unknowns out by hand.
-
-`FerriteOperators` normally does this inside `setup_subdomain_caches`, i.e. at operator setup - but
-`solution_size` has to be known already at `semidiscretize` time in order to size the initial
-solution vector, so it is built eagerly here. The element caches are constructed once more later
-during operator setup; that is setup-only cost.
-"""
-function _setup_internal_variable_handler(integrator, dh)
-    element_caches = [setup_element_cache(integrator, sdh) for sdh in dh.subdofhandlers]
-    return setup_internal_variable_handler(integrator, element_caches, nothing, dh)
-end
-
-"""
     _rebase_internal_variable_handler(lvh, from_dh, to_dh)
 
 The same condensed layout, re-expressed against a solution vector whose finite element block is
@@ -811,15 +795,11 @@ function _semidiscretize(
     _add_algebraic_variables!(dh, algebraic_variables(algebraic_model))
     close!(dh)
 
-    integrator = NonlinearIntegrator(
-        model,
-        model.facet_models,
+    integrator = _with_algebraic_term(
+        _model_integrator(model, get_field_variable_names(model), qrc, fqrc),
         algebraic_model,
-        get_field_variable_names(model),
-        qrc,
-        fqrc,
     )
-    lvh = _setup_internal_variable_handler(integrator, dh)
+    lvh = setup_internal_variable_handler(integrator, dh)
 
     ch = ConstraintHandler(dh)
     _add_dirichlet_conditions!(ch, discretization.dbcs)
@@ -1103,7 +1083,7 @@ function _semidiscretize(
     _check_algebraic_rows(shared_algebraic_variables, algebraic_model)
 
     dh = DofHandler(mesh)
-    integrators = Dict{String, NonlinearIntegrator}()
+    integrators = Dict{String, NonlinearCompositeIntegrator}()
     for (name, model) in models
         add_subdomain!(dh, name, _approximation_descriptors(discretization, model))
 
@@ -1121,20 +1101,16 @@ function _semidiscretize(
 
         fqrc = _get_facet_quadrature_from_discretization(discretization, form_name)
 
-        integrators[name] = NonlinearIntegrator(
-            model,
-            model.facet_models,
-            get_field_variable_names(model),
-            qrc,
-            fqrc,
-        )
+        integrators[name] =
+            _model_integrator(model, get_field_variable_names(model), qrc, fqrc)
     end
     _add_algebraic_variables!(dh, shared_algebraic_variables)
     _add_algebraic_variables!(dh, algebraic_variables(algebraic_model))
     close!(dh)
 
-    integrator = NonlinearMultiDomainIntegrator2(integrators, algebraic_model)
-    lvh = _setup_internal_variable_handler(integrator, dh)
+    integrator =
+        _with_algebraic_term(NonlinearMultiDomainIntegrator(integrators), algebraic_model)
+    lvh = setup_internal_variable_handler(integrator, dh)
 
     ch = ConstraintHandler(dh)
     _add_dirichlet_conditions!(ch, discretization.dbcs)
