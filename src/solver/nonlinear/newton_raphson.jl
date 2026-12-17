@@ -158,6 +158,8 @@ convergence domain.
 
 A solve which fails with a recycled Jacobian is repeated from its initial guess with a
 [`FreshJacobian`](@ref), so recycling can cost iterations but not a time step.
+
+The topic guide has the background: [Jacobian recycling](@ref theory_jacobian-recycling).
 """
 Base.@kwdef struct RecycledJacobian
     Θmax::Float64 = 1 / 4
