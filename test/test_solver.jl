@@ -1,5 +1,5 @@
 using Test, Thunderbolt
-import LinearSolve: KrylovJL_GMRES, LinearProblem
+import LinearSolve: KrylovJL_GMRES, LUFactorization, LinearProblem
 using BlockArrays
 
 @testset "Linear Solver" begin
@@ -34,6 +34,22 @@ using BlockArrays
     sol = solve!(linsolve)
 
     @test A\b ≈ sol.u
+end
+
+@testset "Schur complement solver around a factorization" begin
+    A = BlockArray{Float64}(undef_blocks, [2, 1], [2, 1])
+    A[Block(1), Block(1)] = [2.0 1.0; 1.0 3.0]
+    A[Block(1), Block(2)] = ones(2, 1)
+    A[Block(2), Block(1)] = ones(1, 2)
+    A[Block(2), Block(2)] = zeros(1, 1)
+    prob = LinearProblem(A, [1.0, 2.0, 3.0]; u0 = zeros(3))
+
+    # A further solve with the matrix at hand is then a substitution, which the Newton iteration
+    # takes for the simplified Newton correction.
+    direct = init(prob, Thunderbolt.SchurComplementLinearSolver(LUFactorization()))
+    @test Thunderbolt.has_factorization(direct)
+    iterative = init(prob, Thunderbolt.SchurComplementLinearSolver(KrylovJL_GMRES()))
+    @test !Thunderbolt.has_factorization(iterative)
 end
 
 @testset "NullFunction stage operator" begin

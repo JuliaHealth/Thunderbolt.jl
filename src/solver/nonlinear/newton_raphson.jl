@@ -323,8 +323,9 @@ Both are estimates and no bounds. After a step with an older Jacobian `Θ̄` is 
 a chord iteration, whose contractions rise from step to step, so there the factor two covers a rise
 to twice the last one and no more. The correction only measures: it is not added
 to the iterate, which keeps the residual and the local problems those of the solution that is
-returned. It is computed where the linear solver holds a factorization, so that it costs a
-substitution. For a Krylov method it would cost as much as the step it is to spare. What it spares
+returned. It is computed where the linear solver holds a factorization, also inside a
+[`SchurComplementLinearSolver`](@ref), so that it costs substitutions and no factorization. For a
+Krylov method it would cost as much as the step it is to spare. What it spares
 is the factorization and, unless the Jacobian was assembled with the residual (see
 [`NewtonRaphsonSolver`](@ref)), the assembly.
 
@@ -455,9 +456,11 @@ function _newton_increment_step!(u, sf, cache, linear_solver_cache, t, f, reset_
 end
 
 # A further solve with the Jacobian at hand is a substitution here, and an iteration of its own for a
-# Krylov method.
-has_factorization(linear_solver_cache) =
-    linear_solver_cache.alg isa LinearSolve.AbstractFactorization
+# Krylov method. The Schur complement solver hands every solve with the large block to its inner
+# solver.
+has_factorization(linear_solver_cache) = is_factorization(linear_solver_cache.alg)
+is_factorization(alg) = alg isa LinearSolve.AbstractFactorization
+is_factorization(alg::SchurComplementLinearSolver) = is_factorization(alg.inner_alg)
 
 """
     _simplified_correction_norm(u, sf, cache, linear_solver_cache) -> ‖Δū‖
@@ -468,6 +471,8 @@ the Jacobian which the linear solver has factorized, one of an earlier iterate. 
 
 The Jacobian of `u` may have been assembled with its residual already. The linear solver is kept
 from factorizing it for this solve, which takes a factorization that does not live in the matrix.
+[`SchurComplementLinearSolver`](@ref) reads its coupling blocks from the matrix, so in that case
+only the large block is the earlier one.
 """
 function _simplified_correction_norm(u, sf, cache, linear_solver_cache)
     T = eltype(cache.residual)
