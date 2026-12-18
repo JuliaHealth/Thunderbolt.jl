@@ -86,6 +86,23 @@ function SciMLBase.savevalues!(
     OrdinaryDiffEqCore._savevalues!(integrator, force_save, reduce_size)
 end
 
+# Run the `initialize` hooks of the callbacks. The flag starts out set so that a hook can clear it,
+# as the default one does; a hook which leaves it set has modified `u`.
+function _initialize_callbacks!(integrator::ThunderboltTimeIntegrator)
+    callbacks = integrator.opts.callback
+    integrator.derivative_discontinuity = true
+    if DiffEqBase.initialize!(callbacks, integrator.u, integrator.t, integrator)
+        recursivecopy!(integrator.uprev, integrator.u)
+        saves(callback) = callback.save_positions[2]
+        if any(saves, callbacks.discrete_callbacks) || any(saves, callbacks.continuous_callbacks)
+            SciMLBase.savevalues!(integrator, true)
+        end
+    end
+    integrator.derivative_discontinuity = false
+    SciMLBase.save_discretes_if_enabled!(integrator, callbacks; skip_duplicates = true)
+    return nothing
+end
+
 # ---------------------------------- DiffEqBase.jl Interface ------------------------------------
 DiffEqBase.get_tstops(integ::ThunderboltTimeIntegrator) = integ.opts.tstops
 DiffEqBase.get_tstops_array(integ::ThunderboltTimeIntegrator) = get_tstops(integ).valtree

@@ -223,7 +223,7 @@ function OS._build_child(
         false,
         tType(t0),
     )
-    OrdinaryDiffEqCore.initialize_callbacks!(integrator)
+    _initialize_callbacks!(integrator)
 
     if _tstops !== nothing
         tstops = _tstops(parameter_values(integrator), prob.tspan)

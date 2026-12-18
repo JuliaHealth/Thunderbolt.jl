@@ -460,7 +460,7 @@ function SciMLBase.__init(
         false,
         tType(t0),
     )
-    OrdinaryDiffEqCore.initialize_callbacks!(integrator)
+    _initialize_callbacks!(integrator)
     DiffEqBase.initialize!(integrator, integrator.cache)
 
     if _tstops !== nothing
