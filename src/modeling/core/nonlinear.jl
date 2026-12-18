@@ -70,15 +70,22 @@ _with_algebraic_term(integrator, term::AbstractAlgebraicTerm) =
 The terms `integrator` is composed of, each paired with the name of the subdomain it is restricted
 to, or with `nothing` if it acts on the whole grid.
 """
-_terms(term, name = nothing) = Any[name=>term]
+_terms(term::Union{NonlinearIntegrator, FacetIntegrator, AbstractAlgebraicTerm}, name = nothing) =
+    Any[name=>term]
 _terms(integrator::NonlinearCompositeIntegrator, name = nothing) =
     reduce(vcat, [_terms(sub, name) for sub in integrator.subintegrators])
 _terms(integrator::NonlinearMultiDomainIntegrator, _ = nothing) =
     reduce(vcat, [_terms(sub, name) for (name, sub) in integrator.subintegrators])
 
-# Whether a term restricted to the subdomain `name` acts on `sdh`.
-_acts_on(::Nothing, sdh) = true
-_acts_on(name, sdh) = first(sdh.cellset) ∈ getcellset(get_grid(sdh.dh), name)
+# The terms of `integrator` which act on `sdh`.
+_terms_on(
+    term::Union{NonlinearIntegrator, FacetIntegrator, AbstractAlgebraicTerm},
+    ::SubDofHandler,
+) = Any[term]
+_terms_on(integrator::NonlinearCompositeIntegrator, sdh::SubDofHandler) =
+    reduce(vcat, [_terms_on(sub, sdh) for sub in integrator.subintegrators])
+_terms_on(integrator::NonlinearMultiDomainIntegrator, sdh::SubDofHandler) =
+    _terms_on(FerriteOperators.subintegrator_for_subdomain(integrator.subintegrators, sdh), sdh)
 
 _cell_terms(integrator) =
     [name => term for (name, term) in _terms(integrator) if term isa NonlinearIntegrator]
@@ -86,7 +93,7 @@ _cell_terms(integrator) =
 _facet_terms(integrator) = [term for (_, term) in _terms(integrator) if term isa FacetIntegrator]
 
 # `integrator` rebuilt with every cell term replaced by `f(term, name)`, `name` as in `_terms`.
-_map_cell_terms(f, term, name = nothing) = term
+_map_cell_terms(f, term::Union{FacetIntegrator, AbstractAlgebraicTerm}, name = nothing) = term
 _map_cell_terms(f, term::NonlinearIntegrator, name = nothing) = f(term, name)
 _map_cell_terms(f, integrator::NonlinearCompositeIntegrator, name = nothing) =
     NonlinearCompositeIntegrator(

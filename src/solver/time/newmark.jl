@@ -213,14 +213,18 @@ function _nonzero_positions(J::SparseMatrixCSC, M::SparseMatrixCSC)
     return positions
 end
 _nonzero_positions(J::BlockMatrix, M::BlockMatrix) = map(_nonzero_positions, blocks(J), blocks(M))
+# Any other matrix type has to share its pattern with the mass.
+function _nonzero_positions(J, M)
+    length(nonzeros(J)) == length(nonzeros(M)) || error(
+        "The mass matrix and the tangent are $(nameof(typeof(J))) matrices of different sparsity " *
+        "pattern, which cannot be combined.",
+    )
+    return Colon()
+end
 
 # J ← J + α M
 function _add_scaled!(J, M, α, positions)
-    Jnz = nonzeros(J)
-    Mnz = nonzeros(M)
-    @inbounds for (k, position) in pairs(positions)
-        Jnz[position] += α * Mnz[k]
-    end
+    @views nonzeros(J)[positions] .+= α .* nonzeros(M)
     return nothing
 end
 _add_scaled!(J::BlockMatrix, M::BlockMatrix, α, positions) =
@@ -241,8 +245,7 @@ function _add_inertia_residual!(residual, sop::InertiaStageOperator, u::Abstract
     return nothing
 end
 
-# J ← K + M/c. Both matrices are allocated by one strategy over one `DofHandler` and therefore share
-# a sparsity pattern, which is what makes the nonzero-wise update valid.
+# J ← K + M/c
 function _add_inertia_linearization!(sop::InertiaStageOperator, ∂v)
     J = getJ(sop)
     _add_scaled!(J, FerriteOperators.operator_payload(sop.M), inv(sop.c), sop.mass_positions)

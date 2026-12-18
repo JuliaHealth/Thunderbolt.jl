@@ -1114,3 +1114,23 @@ end
         )
     end
 end
+
+@testset "The inertia enters the tangent" begin
+    import SparseArrays: sparse
+    add_mass!(J, M) = Thunderbolt._add_scaled!(J, M, 2.0, Thunderbolt._nonzero_positions(J, M))
+    mass = [2.0 1.0 0.0; 0.0 3.0 0.0; 0.0 0.0 0.0]
+
+    # The tangent has entries the mass lacks, e.g. the ones of a chamber pressure.
+    tangent = [1.0 1.0 4.0; 5.0 1.0 0.0; 6.0 7.0 8.0]
+    J = sparse(tangent)
+    add_mass!(J, sparse(mass))
+    @test J == tangent + 2.0 * mass
+    @test_throws "which the tangent has not" add_mass!(sparse(mass), sparse(tangent))
+
+    # Any other matrix type has to share the pattern of the mass.
+    csr(A) = Thunderbolt.ThreadedSparseMatrixCSR(transpose(sparse(transpose(A))))
+    J = csr([1.0 1.0 0.0; 0.0 1.0 0.0; 0.0 0.0 0.0])
+    add_mass!(J, csr(mass))
+    @test Matrix(J.A) == [5.0 3.0 0.0; 0.0 7.0 0.0; 0.0 0.0 0.0]
+    @test_throws "pattern" add_mass!(csr(tangent), csr(mass))
+end

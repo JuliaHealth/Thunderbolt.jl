@@ -74,6 +74,8 @@ import FerriteOperators:
     internal_variable_offset,
     AbstractBilinearIntegrator,
     AbstractLinearIntegrator,
+    BilinearMultiDomainIntegrator,
+    LinearMultiDomainIntegrator,
     assemble_facet!,
     functional_value_type,
     value_type

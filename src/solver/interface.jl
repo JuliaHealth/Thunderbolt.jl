@@ -15,20 +15,18 @@ _linear_solver(solver::AbstractSolver) = _linear_solver(solver.inner_solver)
 """
     _stage_strategy(strategy, dh, ch, solver)
 
-The assembly strategy of the stage operator `solver` builds over `dh`.
-
-It is `strategy` unless `dh` carries algebraic variables or the linear solver of `solver` asks for a
-block layout ([`linear_block_sizes`](@ref)). In that case the operator specification is rebuilt with
-the constraints of `ch` and the layout, keeping the scheduling and the device of `strategy`.
+The assembly strategy of the stage operator `solver` builds over `dh`: `strategy` with room for the
+constraints of `ch` in the matrix, and with the block layout the linear solver of `solver` asks
+for ([`linear_block_sizes`](@ref)). A strategy without a standard operator specification is
+returned as it is.
 """
 function _stage_strategy(strategy, dh, ch, solver)
-    block_sizes = linear_block_sizes(_linear_solver(solver), dh)
-    _has_algebraic_variables(dh) || block_sizes !== nothing || return strategy
     spec = FerriteOperators.operator_specification(strategy.form)
     spec isa StandardOperatorSpecification || return strategy
+    block_sizes = linear_block_sizes(_linear_solver(solver), dh)
     shared = (;
         algebraic_couplings = spec.algebraic_couplings,
-        constraint_handler = something(spec.constraint_handler, ch),
+        constraint_handler = spec.constraint_handler === nothing ? ch : spec.constraint_handler,
         sparsity_entries = spec.sparsity_entries,
     )
     # CSC blocks, because a direct solver factorizes the diagonal blocks.

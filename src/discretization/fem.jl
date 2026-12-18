@@ -281,8 +281,10 @@ function register_affine_ode_integrators!(
     T = get_coordinate_eltype(get_grid(dh))
 
     qrc = _get_quadrature_from_discretization(discretization, sym)
+    mass_integrators[name] = EmptyBilinearIntegrator()
     rhs_integrators[name] =
         BilinearInterfaceDiffusionIntegrator(model.G, qrc, sym, model.solution_variable_symbol)
+    linear_integrators[name] = EmptyLinearIntegrator()
 end
 
 function semidiscretize(
@@ -332,9 +334,9 @@ function semidiscretize(
     close!(dh)
 
     return AffineODEFunction(
-        BilinearMultiIntegrator(mass_integrators),
-        BilinearMultiIntegrator(rhs_integrators),
-        LinearMultiIntegrator(linear_integrators),
+        BilinearMultiDomainIntegrator(mass_integrators),
+        BilinearMultiDomainIntegrator(rhs_integrators),
+        LinearMultiDomainIntegrator(linear_integrators),
         dh,
         discretization.assembly_strategy,
     )
@@ -394,8 +396,8 @@ function semidiscretize(
     close!(ch)
 
     return AffineSteadyStateFunction(
-        BilinearMultiIntegrator(rhs_integrators),
-        LinearMultiIntegrator(linear_integrators),
+        BilinearMultiDomainIntegrator(rhs_integrators),
+        LinearMultiDomainIntegrator(linear_integrators),
         dh,
         ch,
         discretization.assembly_strategy,
@@ -992,7 +994,7 @@ Elastodynamics over several subdomains, each with its own material and density.
 
 The structural sub-problem is the multi-subdomain quasi-static one, so materials with different
 internal variable models sit side by side exactly as they do without inertia. The mass term becomes a
-[`BilinearMultiIntegrator`](@ref) so that each subdomain contributes its own `ρ`.
+`BilinearMultiDomainIntegrator` so that each subdomain contributes its own `ρ`.
 """
 semidiscretize(
     models::Dict{String, <: ElastodynamicsModel},
@@ -1023,7 +1025,7 @@ function _semidiscretize(
         algebraic_model,
     )
 
-    mass_term = BilinearMultiIntegrator(
+    mass_term = BilinearMultiDomainIntegrator(
         Dict{String, AbstractBilinearIntegrator}(
             name => _mass_integrator(discretization, model.ρ, sym) for (name, model) in models
         ),

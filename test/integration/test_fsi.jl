@@ -1395,8 +1395,8 @@ function two_chamber_state(;
     pressure_dofs = [only(algebraic_dofs(dh, sym)) for sym in pressure_symbols]
     n_u = ndofs(dh) - length(pressure_symbols)
 
-    # Each pressure sits in the tail of its own tying facets' local systems and nowhere else. The
-    # couplers declare that sparsity themselves, so the stage operator needs no hand-built strategy.
+    # The couplers declare the pressures as the tail of their tying facets, so the stage operator
+    # needs no hand-built strategy.
     solver = HomotopyPathSolver(NewtonRaphsonSolver(; max_iter = 10, tol = 1e-2, inner_solver))
     op = Thunderbolt.setup_stage_operator(
         f,
@@ -1532,8 +1532,10 @@ end
 
     @testset "coupling sparsity is each tying surface" begin
         # The pressure column carries the displacement dofs of the cells owning one of ITS tying
-        # facets and nothing of the rest of the mesh. The plate touches both chambers, so its facet
-        # items carry both pressures and the two columns also hold each other's row.
+        # facets and nothing of the rest of the mesh. Known limitation of the inferred pattern: the
+        # facet items of a subdomain share one tail, so where a subdomain touches several chambers
+        # every pressure is coupled to the tying cells of all of them. Here that is the plate, whose
+        # cells all touch both chambers, so only the two rows of the pressures themselves are added.
         for (i, name) in enumerate(state.chamber_surface_names)
             adjacent = unique!(
                 reduce(vcat, [celldofs(dh, facet[1]) for facet in getfacetset(dh.grid, name)]),
@@ -1590,19 +1592,17 @@ end
         @test approx_entrywise(r_blocked, r)
     end
 
-    @testset "a model without algebraic terms keeps its strategy" begin
+    @testset "the stage operator has room for the constraints of every model" begin
         plain = semidiscretize(
             QuasiStaticModel(:d, state.models["valvular-plane"].material_model, ()),
             FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3)),
             generate_mesh(Hexahedron, (1, 1, 1)),
         )
         solver = HomotopyPathSolver(NewtonRaphsonSolver())
-        @test Thunderbolt._stage_strategy(
-            Thunderbolt.get_strategy(plain),
-            plain.dh,
-            plain.ch,
-            solver,
-        ) === Thunderbolt.get_strategy(plain)
+        strategy =
+            Thunderbolt._stage_strategy(Thunderbolt.get_strategy(plain), plain.dh, plain.ch, solver)
+        spec = Thunderbolt.FerriteOperators.operator_specification(strategy.form)
+        @test spec.constraint_handler === plain.ch
     end
 
     @testset "V⁰ᴰ enters each chamber row alone" begin

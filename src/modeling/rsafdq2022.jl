@@ -24,11 +24,14 @@ end
 
 # The tying term of the chamber surface `setname` which acts on `sdh`.
 function _chamber_facet_term(integrator, sdh, setname)
-    for (name, term) in _terms(integrator)
+    for term in _terms_on(integrator, sdh)
         term isa FacetIntegrator{<:Pressure3D0DVolumeCoupler} || continue
-        _acts_on(name, sdh) && term.facet_model.chamber_surface_name == setname && return term
+        term.facet_model.chamber_surface_name == setname && return term
     end
-    error("The function carries no `Pressure3D0DVolumeCoupler` for the surface \"$setname\".")
+    error(
+        "The surface \"$setname\" has facets on the subdomain of cell $(first(sdh.cellset)), whose " *
+        "model carries no `Pressure3D0DVolumeCoupler` for it.",
+    )
 end
 
 _reference_chamber_volume(f::QuasiStaticFunction, setname, displacement_symbol) =

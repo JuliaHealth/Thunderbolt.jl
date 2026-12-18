@@ -145,8 +145,7 @@ duplicate_for_device(device, cache::Pressure3D0DVolumeCouplerCache) =
 # global-dof tail; the endocardial facets carrying the term are their own traversal rather than a
 # per-facet membership test on the cell sweep. The declared set spans whatever subdomains the chamber
 # surface touches, and each subdomain declares the part it owns. The declaration is the facet items'
-# alone, so the subdomain's volumetric kernels keep the pure displacement system and the pressure's
-# sparsity is the tying surface, not the mesh.
+# alone, so the subdomain's volumetric kernels keep the pure displacement system.
 FerriteOperators.facet_item_global_dofs(model::Pressure3D0DVolumeCoupler, sdh::SubDofHandler) =
     Int[only(algebraic_dofs(sdh.dh, name)) for name in algebraic_variables(model)]
 

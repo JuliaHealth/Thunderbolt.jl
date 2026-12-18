@@ -286,8 +286,8 @@ end
 # The internal state of the cell terms which act on `sdh`.
 function _internal_state_variables(f::AbstractSolidMechanicsFunction, integrator, sdh)
     vars = SolutionVariable[]
-    for (name, term) in _cell_terms(integrator)
-        _acts_on(name, sdh) || continue
+    for term in _terms_on(integrator, sdh)
+        term isa NonlinearIntegrator || continue
         append!(vars, _internal_state_variables(f, term, term.volume_model, sdh))
     end
     return vars
