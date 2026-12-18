@@ -160,3 +160,73 @@ import Thunderbolt: to_mesh
         end
     end
 end
+
+@testset "Fiber stretch transfer" begin
+    corners = (Vec((0.0, 0.0, 0.0)), Vec((2.0, 1.0, 1.0)))
+    mesh_from = generate_mesh(Hexahedron, (4, 2, 2), corners...)
+    mesh_to = generate_mesh(Tetrahedron, (5, 3, 3), corners...)
+
+    dh_from = DofHandler(mesh_from)
+    Thunderbolt.add_subdomain!(dh_from, :d => LagrangeCollection{1}()^3)
+    close!(dh_from)
+    dh_to = DofHandler(mesh_to)
+    Thunderbolt.add_subdomain!(dh_to, :φₘ => LagrangeCollection{1}())
+    close!(dh_to)
+
+    e₁, e₂, e₃ = Vec((1.0, 0.0, 0.0)), Vec((0.0, 1.0, 0.0)), Vec((0.0, 0.0, 1.0))
+    u = zeros(ndofs(dh_from))
+    λ = fill(NaN, ndofs(dh_to))
+
+    @testset "Homogeneous deformation along $f" for (f, s, n, λref) in
+                                                    ((e₁, e₂, e₃, 1.1), (e₂, e₁, e₃, 0.98))
+        microstructure = ConstantCoefficient(OrthotropicMicrostructure(f, s, n))
+        op = FiberStretchTransfer(dh_from, :d, microstructure, dh_to, :φₘ)
+        apply_analytical!(u, dh_from, :d, x -> Vec((0.1x[1], -0.02x[2], 0.0)))
+        Thunderbolt.transfer!(λ, op, u)
+        @test all(≈(λref), λ)
+        # A rigid body translation does not stretch.
+        apply_analytical!(u, dh_from, :d, x -> Vec((0.3, 0.2, 0.1)))
+        Thunderbolt.transfer!(λ, op, u)
+        @test all(≈(1.0), λ)
+    end
+
+    @testset "Inhomogeneous deformation" begin
+        microstructure = ConstantCoefficient(OrthotropicMicrostructure(e₁, e₂, e₃))
+        op = FiberStretchTransfer(dh_from, :d, microstructure, dh_to, :φₘ)
+        apply_analytical!(u, dh_from, :d, x -> Vec((0.05x[1]^2, 0.0, 0.0)))
+        Thunderbolt.transfer!(λ, op, u)
+        λref = zeros(ndofs(dh_to))
+        apply_analytical!(λref, dh_to, :φₘ, x -> 1 + 0.1x[1])
+        # The projection is first order accurate at the boundary: the error there is the stretch
+        # increment over half a source element.
+        @test 0.01 < maximum(abs, λ .- λref) < 0.1 * 0.5 / 2 + 1e-10
+    end
+end
+
+@testset "Parameter synchronizer" begin
+    u = collect(10.0:10.0:60.0)
+
+    @testset "Copy into a buffer" begin
+        buffer = zeros(2)
+        sync = ParameterSynchronizer(buffer, [5, 2], CopyTransfer())
+        Thunderbolt._synchronize_parameters!(u, nothing, sync)
+        @test buffer == [50.0, 20.0]
+    end
+
+    @testset "Copy into the parameters of the child" begin
+        child = (; p = zeros(4))
+        sync = ParameterSynchronizer(ChildParameters([3, 1]), [5, 2], CopyTransfer())
+        Thunderbolt._synchronize_parameters!(u, child, sync)
+        @test child.p == [20.0, 0.0, 50.0, 0.0]
+    end
+
+    @testset "Several synchronizers of one child" begin
+        a, b = zeros(1), zeros(1)
+        syncs = (
+            ParameterSynchronizer(a, [1], CopyTransfer()),
+            ParameterSynchronizer(b, [6], CopyTransfer()),
+        )
+        Thunderbolt._synchronize_parameters!(u, nothing, syncs)
+        @test (a, b) == ([10.0], [60.0])
+    end
+end

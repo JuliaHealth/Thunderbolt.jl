@@ -7,12 +7,10 @@ function needs_update(op::LinearFerriteOperator, integrator, t)
     return _needs_update(op, integrator.integrand, t)
 end
 
-function needs_update(op::LinearFerriteOperator, integrator::LinearMultiIntegrator, t)
-    return any([
-        _needs_update(op, subintegrator.integrand, t) for
-        subintegrator in values(integrator.subintegrators)
-    ])
-end
+needs_update(op::LinearFerriteOperator, ::EmptyLinearIntegrator, t) = false
+
+needs_update(op::LinearFerriteOperator, integrator::LinearMultiDomainIntegrator, t) =
+    any(sub -> needs_update(op, sub, t), values(integrator.subintegrators))
 
 function _needs_update(
     op::LinearFerriteOperator,

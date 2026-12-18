@@ -226,6 +226,34 @@ for (u, t) in TimeChoiceIterator(integrator, tspan[1]:dtvis:tspan[2])
     ## end
     ## TODO plot other chambers
 end
+# ## Monolithic alternative
+# Without the `RSAFDQ2022Split` annotation the same model is discretized into one problem, in which
+# the chamber pressure and the states of the circuit are unknowns next to the displacement. The
+# coupling is then resolved within every time step instead of being lagged by one.
+monolithicform = semidiscretize(coupled_model, spatial_discretization_method, mesh)
+# The volume of the chamber is now a constraint between two unknowns of one problem, so it has to
+# hold initially. The default initial condition starts the circuit from the volume of the mesh, and
+# the remaining circuit states are taken from the pre-paced state.
+u₀ = create_initial_condition(monolithicform)
+for (sym, val) in zip(Thunderbolt.state_symbols(fluid_model), u₀fluid)
+    sym == :Vₗᵥ || setvariable!(u₀, monolithicform, sym, val)
+end
+# The circuit is integrated in time within this problem, so it is stepped by a time integrator
+# instead of by load stepping. The linear solver again eliminates the unknowns outside the mesh
+# around a factorization of the structural block.
+monolithic_solver = BackwardEulerSolver(;
+    inner_solver = NewtonRaphsonSolver(;
+        max_iter = 10,
+        tol = 1e-2,
+        inner_solver = SchurComplementLinearSolver(LinearSolve.UMFPACKFactorization()),
+    ),
+)
+monolithic_problem = QuasiStaticProblem(monolithicform, u₀, tspan)
+monolithic_integrator = init(monolithic_problem, monolithic_solver, dt = dt₀, verbose = true);
+for (u, t) in TimeChoiceIterator(monolithic_integrator, tspan[1]:dtvis:tspan[2])
+    @info "$t: pₗᵥ = $(getvariable(u, monolithicform, :pₗᵥ)), Vₗᵥ = $(getvariable(u, monolithicform, :Vₗᵥ))"
+end
+
 # !!! tip
 #     If you want to see more details of the solution process launch Julia with Thunderbolt as debug module:
 #     ```

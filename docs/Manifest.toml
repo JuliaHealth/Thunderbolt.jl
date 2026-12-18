@@ -756,15 +756,15 @@ version = "1.0.0"
 
 [[deps.FerriteMultigrid]]
 deps = ["AlgebraicMultigrid", "CommonSolve", "Ferrite", "FerriteGmsh", "FerriteOperators", "LinearAlgebra", "LinearSolve", "Reexport", "SparseArrays", "TimerOutputs"]
-git-tree-sha1 = "a3ea77ccc79e1884f8ba95880a0cb099fedc4555"
+git-tree-sha1 = "13808022e5db60384d79dce091ca2b6a803c58d3"
 uuid = "69a0a054-a29c-4d77-8818-cd7ec12cfcdc"
-version = "0.2.4"
+version = "0.2.5"
 
 [[deps.FerriteOperators]]
 deps = ["Atomix", "ConcreteStructs", "Ferrite", "ForwardDiff", "LinearAlgebra", "PrecompileTools", "Preferences", "Reexport", "SparseArrays", "StaticArrays", "TimerOutputs", "Unrolled", "VTKBase", "WriteVTK"]
-git-tree-sha1 = "eaa96243120b0a9cf574f3a6f07a467064042933"
+git-tree-sha1 = "6d2456578328b73c769ecca91de07209583a0d1a"
 uuid = "27d9367a-5072-424e-9c5f-fe582399bac3"
-version = "0.5.1"
+version = "0.6.1"
 weakdeps = ["Adapt", "BlockArrays", "KernelAbstractions", "Polyester"]
 
     [deps.FerriteOperators.extensions]
@@ -2338,7 +2338,7 @@ version = "0.5.7"
 deps = ["Adapt", "BlockArrays", "ConcreteStructs", "DiffEqBase", "DynamicQuantities", "FastBroadcast", "Ferrite", "FerriteInterfaceElements", "FerriteOperators", "ForwardDiff", "JLD2", "LinearAlgebra", "LinearSolve", "Logging", "OrderedCollections", "OrdinaryDiffEqCore", "OrdinaryDiffEqOperatorSplitting", "Polyester", "PrecompileTools", "Preferences", "ReadVTK", "RecursiveArrayTools", "Reexport", "SciMLBase", "SciMLIterators", "SciMLLogging", "SparseArrays", "SparseMatricesCSR", "StaticArrays", "SymbolicIndexingInterface", "Tensors", "TimerOutputs", "UnPack", "Unrolled", "WriteVTK"]
 path = ".."
 uuid = "909927c2-98d5-4a67-bba9-79f03a9ad49b"
-version = "0.0.6"
+version = "0.0.9"
 
     [deps.Thunderbolt.extensions]
     CuThunderboltExt = "CUDA"

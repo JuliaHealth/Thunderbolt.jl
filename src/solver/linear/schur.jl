@@ -1,6 +1,18 @@
 abstract type AbstractLinearBlockAlgorithm <: LinearSolve.SciMLLinearSolveAlgorithm end
 abstract type AbstractLinear2x2BlockAlgorithm <: AbstractLinearBlockAlgorithm end
 
+"""
+    linear_block_sizes(alg, dh)
+
+The row and column split the linear solver `alg` needs from the system matrix over `dh`, or `nothing`
+if it takes the matrix as it comes.
+"""
+linear_block_sizes(alg, dh) = nothing
+
+# [dofs on the mesh | algebraic dofs]
+linear_block_sizes(::AbstractLinear2x2BlockAlgorithm, dh) =
+    [ndofs(dh) - _num_algebraic_dofs(dh), _num_algebraic_dofs(dh)]
+
 @doc raw"""
     SchurComplementLinearSolver(inner_alg::SciMLBase.AbstractLinearAlgorithm)
 
@@ -8,7 +20,7 @@ A solver for block systems of the form
 ```math
 \begin{bmatrix}
     A_{11} & A_{12} \\
-    A_{21} & 0
+    A_{21} & A_{22}
 \end{bmatrix}
 \begin{bmatrix}
     u_1 \\
@@ -20,8 +32,9 @@ A solver for block systems of the form
     b_2
 \end{bmatrix}
 ```
-with small zero block of size $N_2 \times N_2$ and invertible $A_{11}$ with size $N_1 \times N_1$.
-The inner linear solver is responsible to solve for $N_2$ systems of the form $A_{11} z_i = c_i$.
+with a small block $A_{22}$ of size $N_2 \times N_2$ and invertible $A_{11}$ with size
+$N_1 \times N_1$. The inner linear solver is responsible to solve for up to $N_2$ systems of the form
+$A_{11} z_i = c_i$, one per nonzero column of $A_{12}$.
 """
 struct SchurComplementLinearSolver{ASolverType <: SciMLBase.AbstractLinearAlgorithm} <:
        AbstractLinear2x2BlockAlgorithm
@@ -147,11 +160,16 @@ function LinearSolve.solve!(
     for i ∈ 1:s2
         # Setup
         A₁₂i = @view A₁₂[:, i]
+        z₂i = @view z₂[:, i]
+        # An unknown the first block does not see needs no solve.
+        if iszero(A₁₂i)
+            fill!(z₂i, 0.0)
+            continue
+        end
         innersolve.b .= A₁₂i
         # Solve
         solz₂ = solve!(innersolve)
         # Update
-        z₂i = @view z₂[:, i]
         z₂i .= solz₂.u
         if !(
             LinearSolve.SciMLBase.successful_retcode(solz₂) ||

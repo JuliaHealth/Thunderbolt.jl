@@ -119,6 +119,81 @@ end
 
 evaluate_coefficient(coeff::ConstantCoefficient, cell, qp, t) = coeff.val
 
+value_type(::ConstantCoefficient{T}) where {T} = T
+
+"""
+    DofFieldCoefficient(dh::DofHandler, values = zeros(ndofs(dh)))
+    DofFieldCoefficient(mesh, name => interpolation_collection; subdomains = keys(mesh.volumetric_subdomains))
+
+A scalar finite element field as coefficient, where `values[i]` is the value of dof `i` of the single
+field `dh` carries. The second form distributes the field over the volumetric `subdomains` of `mesh`.
+
+`values` may be overwritten at any time, e.g. by a [`ParameterSynchronizer`](@ref).
+"""
+struct DofFieldCoefficient{T, VT <: AbstractVector{T}, DH <: AbstractDofHandler}
+    dh::DH
+    values::VT
+    function DofFieldCoefficient(dh::AbstractDofHandler, values::AbstractVector{T}) where {T}
+        @assert length(Ferrite.getfieldnames(dh)) == 1 "DofFieldCoefficient requires a dof handler with a single field."
+        @assert length(values) == ndofs(dh)
+        return new{T, typeof(values), typeof(dh)}(dh, values)
+    end
+end
+
+DofFieldCoefficient(dh::AbstractDofHandler) = DofFieldCoefficient(dh, zeros(ndofs(dh)))
+
+function DofFieldCoefficient(
+    mesh::SimpleMesh,
+    descriptor::Pair{Symbol};
+    subdomains = keys(mesh.volumetric_subdomains),
+)
+    dh = DofHandler(mesh)
+    for name in subdomains
+        add_subdomain!(dh, name, descriptor)
+    end
+    close!(dh)
+    return DofFieldCoefficient(dh)
+end
+
+value_type(::DofFieldCoefficient{T}) where {T} = T
+
+struct DofFieldCoefficientCache{T, VT <: AbstractVector{T}, DH, CV}
+    dh::DH
+    values::VT
+    cv::CV
+end
+
+duplicate_for_device(device, cache::DofFieldCoefficientCache) = cache
+
+function setup_coefficient_cache(
+    coefficient::DofFieldCoefficient{T},
+    qr::QuadratureRule,
+    sdh::SubDofHandler,
+) where {T}
+    (; dh, values) = coefficient
+    get_grid(dh) === get_grid(sdh.dh) ||
+        error("A DofFieldCoefficient has to live on the mesh it is evaluated on.")
+    field_sdh = dh.subdofhandlers[dh.cell_to_subdofhandler[first(sdh.cellset)]]
+    ip = Ferrite.getfieldinterpolation(field_sdh, only(Ferrite.getfieldnames(dh)))
+    ip_geo = ip^Ferrite.getspatialdim(get_grid(dh))
+    return DofFieldCoefficientCache(dh, values, _static_interpolation_values(T, ip, qr, ip_geo))
+end
+
+function evaluate_coefficient(
+    cache::DofFieldCoefficientCache{T},
+    geometry_cache,
+    qp::QuadraturePoint,
+    t,
+) where {T}
+    (; dh, values, cv) = cache
+    dofs = celldofsview(dh, cellid(geometry_cache))
+    val = zero(T)
+    @inbounds for i = 1:getnbasefunctions(cv)
+        val += shape_value(cv, qp, i) * values[dofs[i]]
+    end
+    return val
+end
+
 
 """
     ConductivityToDiffusivityCoefficient(conductivity_tensor_coefficient, capacitance_coefficient, χ_coefficient)

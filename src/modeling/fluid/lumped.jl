@@ -26,44 +26,70 @@ function get_variable_symbol_index(model::AbstractLumpedCirculatoryModel, symbol
     return idx
 end
 
-# TODO SciMLParameter interface
-struct LumpedCirculatoryModelFunction{M, T} <: SciMLBase.AbstractDiffEqFunction{true}
-    m::M
-    p::Vector{T}
+# The right-hand side of a circuit. `pressures` holds the chamber pressures the model takes as
+# external input, which a synchronizer may overwrite at any time.
+struct LumpedCircuitRHS{M, V <: AbstractVector}
+    model::M
+    pressures::V
 end
 
-Base.setindex!(m::LumpedCirculatoryModelFunction{<:Any, T}, val::T, i::Int) where {T} = m.p[i] = val
+(rhs::LumpedCircuitRHS)(du, u, p, t) = lumped_driver!(du, u, t, rhs.pressures, rhs.model)
 
-solution_variables(f::LumpedCirculatoryModelFunction) =
-    SolutionVariable[GlobalVariable(symbol, i) for (i, symbol) in enumerate(state_symbols(f.m))]
+"""
+    ODEFunction(model::AbstractLumpedCirculatoryModel; defaults = ())
 
-default_initial_condition!(u::AbstractVector, f::LumpedCirculatoryModelFunction) =
-    default_initial_state!(u, f.m)
+The circuit as an ODE function with named states. The chamber pressures which the circuit takes as
+external input are a buffer of the function, see [`external_pressures`](@ref).
 
-#FIXME
-OS.recursive_null_parameters(f::LumpedCirculatoryModelFunction) = SciMLBase.NullParameters()
-
-function ODEFunction(model::AbstractLumpedCirculatoryModel)
-    return LumpedCirculatoryModelFunction(model, zeros(num_unknown_pressures(model)))
+`defaults` holds pairs `state_symbol => value` replacing entries of the default state of `model`.
+"""
+function SciMLBase.ODEFunction(model::AbstractLumpedCirculatoryModel; defaults = ())
+    u₀ = zeros(num_states(model))
+    default_initial_state!(u₀, model)
+    symbols = collect(state_symbols(model))
+    return SciMLBase.ODEFunction{true, SciMLBase.FullSpecialize}(
+        LumpedCircuitRHS(model, zeros(num_unknown_pressures(model)));
+        sys = SymbolicIndexingInterface.SymbolCache(
+            symbols,
+            nothing,
+            :t;
+            defaults = merge(Dict(symbols .=> u₀), Dict(defaults)),
+        ),
+    )
 end
 
-function DiffEqBase.ODEProblem(f::LumpedCirculatoryModelFunction, u0, tspan, p_; kwargs...)
-    fun = DiffEqBase.ODEFunction((du, u, p, t) -> lumped_driver!(du, u, t, p.p, p.m))
-    prob = DiffEqBase.ODEProblem(fun, u0, tspan, f; kwargs...)
-    return prob
+"""
+    external_pressures(f)
+
+The buffer of chamber pressures which the circuit function `f` reads as external input.
+"""
+external_pressures(f::SciMLBase.ODEFunction{true, <:Any, <:LumpedCircuitRHS}) = f.f.pressures
+
+# What a split steps for the circuit. `defaults` replaces entries of the default state.
+_circuit_child(model::AbstractLumpedCirculatoryModel, defaults) =
+    SciMLBase.ODEFunction(model; defaults)
+
+# A SciML function names its states through its symbolic container.
+function solution_variables(f::SciMLBase.AbstractODEFunction)
+    defaults = SymbolicIndexingInterface.default_values(f)
+    return SolutionVariable[
+        GlobalVariable(symbol, i, get(defaults, symbol, 0.0)) for
+        (i, symbol) in enumerate(SymbolicIndexingInterface.variable_symbols(f))
+    ]
 end
 
 """
     DummyLumpedCircuitModel(volume_fun)
 
-Prescribe the volume of a chamber as a function of time. Coupled to a 3D model through
-[`RSAFDQ2022Split`](@ref), the chamber pressure is then what the 3D problem answers with.
+Prescribe the volume of a chamber as a function of time. Coupled to a 3D model through an
+[`RSAFDQ2022Model`](@ref), the chamber pressure is then what the 3D problem answers with.
 
-The one state integrates the rate of `volume_fun`, from `volume_fun(0)` on, rather than relaxing
-towards its value, which would make it lag by a whole relaxation time. So `volume_fun` must be
-differentiable with `ForwardDiff`, and a kink in it costs an integration error of the jump of the rate
-times the step straddling the kink, which stays in the state. A prescribed ramp should start and end
-with zero rate.
+The one state integrates the rate of `volume_fun` rather than relaxing towards its value, which
+would make it lag by a whole relaxation time. On its own it starts from `volume_fun(0)`. In a coupled
+problem it starts from the volume which the undeformed mesh encloses, so only the rate of
+`volume_fun` enters there. `volume_fun` must be differentiable with `ForwardDiff`, and a kink in it
+costs an integration error of the jump of the rate times the step straddling the kink, which stays
+in the state. A prescribed ramp should start and end with zero rate.
 """
 struct DummyLumpedCircuitModel{F} <: AbstractLumpedCirculatoryModel
     volume_fun::F
@@ -117,6 +143,12 @@ elastance_RSAFDQ2022(t, Epass, Emax, tC, tR, TC, TR, THB) =
     RSAFDQ2022LumpedCicuitModel
 
 A lumped (0D) circulatory model for LV simulations as presented in [RegSalAfrFedDedQar:2022:cem](@citet).
+
+The keywords `lv_pressure_given`, `rv_pressure_given`, `la_pressure_given` and `ra_pressure_given`
+say where the pressure of a chamber comes from. `true` (the default): from the time-varying
+elastance of the chamber in the circuit. `false`: from outside, e.g. from a 3D model of the chamber
+through a [`LumpedFluidSolidCoupler`](@ref). The pressures from outside are passed in the order LV,
+RV, LA, RA.
 """
 Base.@kwdef struct RSAFDQ2022LumpedCicuitModel{
     T1, # kPa ms mL^-1
@@ -206,21 +238,20 @@ num_unknown_pressures(model::RSAFDQ2022LumpedCicuitModel) =
 
 function get_parameter_symbol_index(model::RSAFDQ2022LumpedCicuitModel, symbol::Symbol)
     @unpack lv_pressure_given, la_pressure_given, ra_pressure_given, rv_pressure_given = model
+    symbol == :pₗᵥ && !lv_pressure_given && return lumped_circuit_relative_lv_pressure_index(model)
+    symbol == :pᵣᵥ && !rv_pressure_given && return lumped_circuit_relative_rv_pressure_index(model)
+    symbol == :pₗₐ && !la_pressure_given && return lumped_circuit_relative_la_pressure_index(model)
+    symbol == :pᵣₐ && !ra_pressure_given && return lumped_circuit_relative_ra_pressure_index(model)
 
-    # Try to query index
-    symbol == :pₗₐ && return lumped_circuit_relative_la_pressure_index(model)
-    symbol == :pₗᵥ && return lumped_circuit_relative_lv_pressure_index(model)
-    symbol == :pᵣₐ && return lumped_circuit_relative_ra_pressure_index(model)
-    symbol == :pᵣᵥ && return lumped_circuit_relative_rv_pressure_index(model)
-
-    # Diagnostics
-    valid_symbols = Set{Symbol}([])
-    la_pressure_given && push!(valid_symbols, :pₗₐ)
-    lv_pressure_given && push!(valid_symbols, :pₗᵥ)
-    ra_pressure_given && push!(valid_symbols, :pᵣₐ)
-    rv_pressure_given && push!(valid_symbols, :pᵣᵥ)
-
-    @error "Variable named '$symbol' not found for model $model. The following symbols are defined and accessible: $valid_symbols."
+    external = Symbol[]
+    lv_pressure_given || push!(external, :pₗᵥ)
+    rv_pressure_given || push!(external, :pᵣᵥ)
+    la_pressure_given || push!(external, :pₗₐ)
+    ra_pressure_given || push!(external, :pᵣₐ)
+    error(
+        "The pressure '$symbol' is not an external input of this $(nameof(typeof(model))). " *
+        "External inputs: $(join(repr.(external), ", ")).",
+    )
 end
 
 function default_initial_state!(u, model::RSAFDQ2022LumpedCicuitModel)
@@ -228,47 +259,15 @@ function default_initial_state!(u, model::RSAFDQ2022LumpedCicuitModel)
     u .= [65.0, 120.0, 65.0, 145.0, 10.66, 4.0, 4.67, 3.2, 0.0, 0.0, 0.0, 0.0]
 end
 
-function lumped_circuit_relative_lv_pressure_index(model::RSAFDQ2022LumpedCicuitModel)
-    model.lv_pressure_given &&
-        @error "Trying to query extenal LV pressure index, but LV pressure is not an external input!"
-    return 1
-end
-function lumped_circuit_relative_rv_pressure_index(model::RSAFDQ2022LumpedCicuitModel)
-    model.rv_pressure_given &&
-        @error "Trying to query extenal RV pressure index, but RV pressure is not an external input!"
-    i = 1
-    if model.lv_pressure_given
-        i+=1
-    end
-    return i
-end
-function lumped_circuit_relative_la_pressure_index(model::RSAFDQ2022LumpedCicuitModel)
-    model.la_pressure_given &&
-        @error "Trying to query extenal LA pressure index, but LA pressure is not an external input!"
-    i = 1
-    if model.lv_pressure_given
-        i+=1
-    end
-    if model.rv_pressure_given
-        i+=1
-    end
-    return i
-end
-function lumped_circuit_relative_ra_pressure_index(model::RSAFDQ2022LumpedCicuitModel)
-    model.la_pressure_given &&
-        @error "Trying to query extenal RA pressure index, but RA pressure is not an external input!"
-    i = 1
-    if model.lv_pressure_given
-        i+=1
-    end
-    if model.rv_pressure_given
-        i+=1
-    end
-    if model.la_pressure_given
-        i+=1
-    end
-    return i
-end
+# The position of a chamber pressure in the external input, which holds the pressures that are not
+# given in the order LV, RV, LA, RA.
+lumped_circuit_relative_lv_pressure_index(model::RSAFDQ2022LumpedCicuitModel) = 1
+lumped_circuit_relative_rv_pressure_index(model::RSAFDQ2022LumpedCicuitModel) =
+    1 + !model.lv_pressure_given
+lumped_circuit_relative_la_pressure_index(model::RSAFDQ2022LumpedCicuitModel) =
+    1 + !model.lv_pressure_given + !model.rv_pressure_given
+lumped_circuit_relative_ra_pressure_index(model::RSAFDQ2022LumpedCicuitModel) =
+    1 + !model.lv_pressure_given + !model.rv_pressure_given + !model.la_pressure_given
 
 function lumped_driver!(
     du,

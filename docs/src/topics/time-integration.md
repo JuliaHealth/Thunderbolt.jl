@@ -198,9 +198,10 @@ Once $u_{n+1}$ is found, $a_{n+1}$ and $v_{n+1}$ follow from the formulas above.
 ### What a rate dependent material sees
 
 Materials whose internal variables follow $d_t Q = L(F, d_t F, Q)$ -- the sarcomere models are the
-motivating case -- need the deformation rate, and its linearization with respect to the unknown. Under
-Newmark the velocity is *not* the backward difference $(u - u_n)/\Delta t$. Substituting $a(u)$ into
-the second update formula gives
+motivating case -- and materials whose stress reads the rate itself, such as a
+[`KelvinVoigtModel`](@ref), need the deformation rate, and its linearization with respect to the
+unknown. Under Newmark the velocity is *not* the backward difference $(u - u_n)/\Delta t$.
+Substituting $a(u)$ into the second update formula gives
 
 ```math
 v(u) = \tilde{v} + \frac{\gamma}{\beta \Delta t} \left( u - \tilde{u} \right) \, ,

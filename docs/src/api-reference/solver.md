@@ -30,6 +30,7 @@ ForwardEulerCellSolver
 AdaptiveForwardEulerSubstepper
 HomotopyPathSolver
 NewmarkSolver
+GeneralizedAlphaSolver
 ```
 
 ## Super-time-stepping

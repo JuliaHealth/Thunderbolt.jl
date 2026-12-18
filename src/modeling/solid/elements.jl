@@ -9,8 +9,8 @@
 # | `QuasiStaticCondensedODEElementCache`    | `dₜQ = L(F, Q)`                    | `u`, `q`, `qprev`       |
 # | `QuasiStaticCondensedDAEElementCache`    | `dₜQ = L(F, dₜF, Q)`               | `u`, `q`, `qprev`, `v`  |
 #
-# The DAE cache is the only one whose residual depends on the deformation rate, so it is the only one
-# whose tangent carries the scheme's rate chain rule — see `assemble_cell!(::WeightedJacobianRequest, …)`.
+# The slots are the ones of the local problem. A material whose stress reads the deformation rate
+# ([`RateDependent`](@ref)) adds `v` to any of them — see `_qs_stress_rate`.
 #
 # Julia's single inheritance means these cannot also share a Thunderbolt abstract parent, hence the
 # `AnyQuasiStaticElementCache` union below for the methods that genuinely do not care.
@@ -179,6 +179,58 @@ end
 # A weighted sweep that does not name `:u` must contribute nothing from a displacement-only term.
 @inline _qs_state_weight(weights::NamedTuple) = haskey(weights, :u) ? weights.u : false
 
+# The weights of a `:u` Jacobian: a reconstructed slot is frozen under it. `Bool`, so that the element
+# matrix keeps its eltype.
+const _QS_STATE_WEIGHTS = (u = true, v = false)
+
+# Whether the local problem of the element reads the deformation rate.
+@inline _qs_local_rate(::AnyQuasiStaticElementCache) = RateIndependent()
+@inline _qs_local_rate(::QuasiStaticCondensedDAEElementCache) = RateDependent()
+
+# Whether the stress evaluation is offered the deformation rate: the stress itself reads it, or the
+# corrections of the local problem carry a rate part.
+@inline _qs_stress_rate(e::AnyQuasiStaticElementCache) = rate_dependence(e.constitutive_model)
+@inline _qs_stress_rate(::QuasiStaticCondensedDAEElementCache) = RateDependent()
+
+@inline function compute_kinematic_quantities(::RateIndependent, cv, qp, dₑ, states)
+    ∇u = function_gradient(cv, qp, dₑ)
+    return DeformationGradient(one(∇u) + ∇u)
+end
+
+# Forming the rate is the scheme's contribution: the `v` slot already carries `∂v∂u (u - uᵥ)`, and
+# `function_gradient` is linear, so its gradient is the deformation rate.
+@inline function compute_kinematic_quantities(::RateDependent, cv, qp, dₑ, states)
+    ∇u = function_gradient(cv, qp, dₑ)
+    ∇v = function_gradient(cv, qp, states.v)
+    return DeformationGradientWithRate(one(∇u) + ∇u, ∇v)
+end
+
+"""
+    _qs_rate_weight(weights)
+
+The scheme's `∂v/∂u`, read out of a weighted request's chain-rule scalars.
+
+A weighted sweep over a material which reads the deformation rate must name the `v` slot: without
+it the rate sensitivity would be dropped silently, leaving a descent direction rather than a Newton
+one.
+"""
+@inline function _qs_rate_weight(weights::NamedTuple)
+    haskey(weights, :v) || throw(
+        ArgumentError(
+            "A weighted Jacobian over a material which reads the deformation rate must weigh the " *
+            "`v` slot; got slots $(keys(weights)). The rate sensitivity ∂P/∂Ḟ enters through it " *
+            "and through nothing else.",
+        ),
+    )
+    return weights.v
+end
+
+# How the tangent weighs the kinematic sensitivities the stress evaluation returns.
+@inline _qs_linearization(::RateIndependent, weights::NamedTuple) =
+    KinematicLinearization(_qs_state_weight(weights))
+@inline _qs_linearization(::RateDependent, weights::NamedTuple) =
+    KinematicLinearization(_qs_state_weight(weights), _qs_rate_weight(weights))
+
 # --- quadrature point kernels ---------------------------------------------------------------------
 
 """
@@ -253,7 +305,7 @@ end
     (req.r[i] += value)
 @inline _qs_accumulate_residual!(req, i, value) = nothing
 
-# --- rate-free elements --------------------------------------------------------------------------
+# --- elements without a local problem ---------------------------------------------------------------
 
 FerriteOperators.provides_analytic(
     ::Type{<:QuasiStaticElementCache},
@@ -266,23 +318,18 @@ FerriteOperators.provides_analytic(
 
 # TODO how to control dispatch on required input for the material routine?
 # TODO finer granularity on the dispatch here. depending on the evolution law of the internal variable this routine looks slightly different.
-function FerriteOperators.assemble_cell!(
-    req::FerriteOperators.JacobianResidualRequest,
-    element_cache::QuasiStaticElementCache,
-    args::FerriteOperators.CellArgs,
-)
+function _assemble_quasistatic_cell!(req, element_cache::QuasiStaticElementCache, args, weights)
     @unpack constitutive_model, internal_cache, cv, coefficient_cache = element_cache
     dₑ = args.states.u
     time = FerriteOperators.evaluation_time(args.ctx)
+    rate = _qs_stress_rate(element_cache)
+    linearization = _qs_linearization(rate, weights)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
         dΩ = getdetJdV(cv, qp)
 
-        # A rate-free scheme has no previous configuration to form a rate from.
-        ∇u = function_gradient(cv, qp, dₑ)
-        kinematics = DeformationGradient(one(∇u) + ∇u)
+        kinematics = compute_kinematic_quantities(rate, cv, qp, dₑ, args.states)
 
-        # Compute stress and tangent
         P, sensitivities = material_routine(
             constitutive_model,
             kinematics,
@@ -292,43 +339,16 @@ function FerriteOperators.assemble_cell!(
             qp,
             time,
         )
-        _qs_assemble_qp!(req, cv, qp, P, consistent_tangent(sensitivities), dΩ)
+        _qs_assemble_qp!(req, cv, qp, P, consistent_tangent(sensitivities, linearization), dΩ)
     end
 end
 
-function _assemble_quasistatic_jacobian!(req, element_cache::QuasiStaticElementCache, args, w)
-    @unpack constitutive_model, internal_cache, cv, coefficient_cache = element_cache
-    dₑ = args.states.u
-    time = FerriteOperators.evaluation_time(args.ctx)
-
-    @inbounds for qp ∈ QuadratureIterator(cv)
-        dΩ = getdetJdV(cv, qp)
-
-        ∇u = function_gradient(cv, qp, dₑ)
-        kinematics = DeformationGradient(one(∇u) + ∇u)
-
-        # Compute "tangent only"
-        P, sensitivities = material_routine(
-            constitutive_model,
-            kinematics,
-            coefficient_cache,
-            internal_cache,
-            args.cell,
-            qp,
-            time,
-        )
-        _qs_assemble_qp!(req, cv, qp, P, consistent_tangent(sensitivities), w * dΩ)
-    end
-end
-
-# `true` rather than `1.0`: the unweighted path must not promote the element matrix' eltype.
 FerriteOperators.assemble_cell!(
-    req::FerriteOperators.JacobianRequest{:u},
+    req::Union{FerriteOperators.JacobianResidualRequest, FerriteOperators.JacobianRequest{:u}},
     element_cache::QuasiStaticElementCache,
     args::FerriteOperators.CellArgs,
-) = _assemble_quasistatic_jacobian!(req, element_cache, args, true)
+) = _assemble_quasistatic_cell!(req, element_cache, args, _QS_STATE_WEIGHTS)
 
-# A rate-free element is a function of `(u, t)` alone, so only the `:u` weight acts on it.
 FerriteOperators.provides_analytic(
     ::Type{<:QuasiStaticElementCache},
     ::FerriteOperators.WeightedJacobianKind,
@@ -337,7 +357,7 @@ FerriteOperators.assemble_cell!(
     req::FerriteOperators.WeightedJacobianRequest,
     element_cache::QuasiStaticElementCache,
     args::FerriteOperators.CellArgs,
-) = _assemble_quasistatic_jacobian!(req, element_cache, args, _qs_state_weight(req.weights))
+) = _assemble_quasistatic_cell!(req, element_cache, args, req.weights)
 
 function FerriteOperators.assemble_cell!(
     req::FerriteOperators.ResidualRequest,
@@ -348,12 +368,12 @@ function FerriteOperators.assemble_cell!(
     ndofs = getnbasefunctions(cv)
     dₑ = args.states.u
     time = FerriteOperators.evaluation_time(args.ctx)
+    rate = _qs_stress_rate(element_cache)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
         dΩ = getdetJdV(cv, qp)
 
-        ∇u = function_gradient(cv, qp, dₑ)
-        kinematics = DeformationGradient(one(∇u) + ∇u)
+        kinematics = compute_kinematic_quantities(rate, cv, qp, dₑ, args.states)
 
         # Compute stress only
         P = reduced_material_routine(
@@ -385,58 +405,6 @@ end
 #
 # Collapsing the two is what makes a rate-coupled material silently wrong under any scheme but
 # backward Euler, where they happen to be reciprocals.
-
-# Forming the rate is the scheme's contribution, and this is the only place in the element layer that
-# reads the reconstruction. Dispatching on the cache means the ODE cache does not pay for the second
-# gradient evaluation: its local problem `dₜQ = L(F, Q)` cannot read a rate.
-@inline function compute_kinematic_quantities(
-    e::QuasiStaticCondensedODEElementCache,
-    qp,
-    dₑ,
-    states,
-)
-    ∇u = function_gradient(e.cv, qp, dₑ)
-    return DeformationGradient(one(∇u) + ∇u)
-end
-
-@inline function compute_kinematic_quantities(
-    e::QuasiStaticCondensedDAEElementCache,
-    qp,
-    dₑ,
-    states,
-)
-    ∇u = function_gradient(e.cv, qp, dₑ)
-    # The `v` slot already carries `∂v∂u (u - uᵥ)`, and `function_gradient` is linear, so its gradient
-    # is the deformation rate the material asks for.
-    ∇v = function_gradient(e.cv, qp, states.v)
-    return DeformationGradientWithRate(one(∇u) + ∇u, ∇v)
-end
-
-# How the tangent weighs the two kinematic sensitivities. A reconstructed slot is frozen under
-# `JacobianKind{:u}`, so the rate weight is zero there and is the scheme's chain-rule scalar in a
-# weighted sweep.
-@inline _qs_linearization(::QuasiStaticCondensedODEElementCache, wu, wv) =
-    KinematicLinearization(wu)
-@inline _qs_linearization(::QuasiStaticCondensedDAEElementCache, wu, wv) =
-    KinematicLinearization(wu, wv)
-
-"""
-    _qs_rate_weight(weights)
-
-The scheme's `∂v/∂u`, read out of a weighted request's chain-rule scalars.
-
-A weighted sweep over a rate-coupled material must name the `v` slot: without it the local solve's
-rate sensitivity would be dropped silently, leaving a descent direction rather than a Newton one.
-"""
-@inline function _qs_rate_weight(weights::NamedTuple)
-    haskey(weights, :v) || throw(
-        ArgumentError(
-            "A weighted Jacobian over a rate-coupled material must weigh the `v` slot; got slots " *
-            "$(keys(weights)). The rate sensitivity ∂P/∂Ḟ enters through it and through nothing else.",
-        ),
-    )
-    return weights.v
-end
 
 """
     _qs_correctors(element_cache, args)
@@ -510,7 +478,8 @@ function FerriteOperators.condense_cell!(
     correctors = _qs_corrector_buffer(element_cache.correctors)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics =
+            compute_kinematic_quantities(_qs_local_rate(element_cache), cv, qp, dₑ, args.states)
         correctors[qp.i] = condense_material_routine(
             constitutive_model,
             kinematics,
@@ -556,7 +525,8 @@ function FerriteOperators.condense_cell!(
     Δt = FerriteOperators.stage_scaling(args.ctx)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics =
+            compute_kinematic_quantities(_qs_local_rate(element_cache), cv, qp, dₑ, args.states)
         condense_material_state!(
             constitutive_model,
             kinematics,
@@ -581,18 +551,20 @@ function _assemble_condensed_cell!(
     req,
     element_cache::QuasiStaticCondensedElementCache,
     args::FerriteOperators.CellArgs,
-    linearization,
+    weights,
 )
     @unpack constitutive_model, internal_cache, cv, coefficient_cache = element_cache
     dₑ = args.states.u
     Qₑ = _qs_internal_block(element_cache, args.states.q)
     correctors = _qs_correctors(element_cache, args)
     t = FerriteOperators.evaluation_time(args.ctx)
+    rate = _qs_stress_rate(element_cache)
+    linearization = _qs_linearization(rate, weights)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
         dΩ = getdetJdV(cv, qp)
 
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics = compute_kinematic_quantities(rate, cv, qp, dₑ, args.states)
 
         P, sensitivities = frozen_material_routine(
             constitutive_model,
@@ -610,26 +582,10 @@ function _assemble_condensed_cell!(
 end
 
 FerriteOperators.assemble_cell!(
-    req::FerriteOperators.JacobianResidualRequest,
+    req::Union{FerriteOperators.JacobianResidualRequest, FerriteOperators.JacobianRequest{:u}},
     element_cache::QuasiStaticCondensedElementCache,
     args::FerriteOperators.CellArgs,
-) = _assemble_condensed_cell!(
-    req,
-    element_cache,
-    args,
-    _qs_linearization(element_cache, true, false),
-)
-
-FerriteOperators.assemble_cell!(
-    req::FerriteOperators.JacobianRequest{:u},
-    element_cache::QuasiStaticCondensedElementCache,
-    args::FerriteOperators.CellArgs,
-) = _assemble_condensed_cell!(
-    req,
-    element_cache,
-    args,
-    _qs_linearization(element_cache, true, false),
-)
+) = _assemble_condensed_cell!(req, element_cache, args, _QS_STATE_WEIGHTS)
 
 FerriteOperators.provides_analytic(
     ::Type{<:QuasiStaticCondensedODEElementCache},
@@ -637,25 +593,9 @@ FerriteOperators.provides_analytic(
 ) = true
 FerriteOperators.assemble_cell!(
     req::FerriteOperators.WeightedJacobianRequest,
-    element_cache::QuasiStaticCondensedODEElementCache,
+    element_cache::QuasiStaticCondensedElementCache,
     args::FerriteOperators.CellArgs,
-) = _assemble_condensed_cell!(
-    req,
-    element_cache,
-    args,
-    _qs_linearization(element_cache, _qs_state_weight(req.weights), false),
-)
-
-FerriteOperators.assemble_cell!(
-    req::FerriteOperators.WeightedJacobianRequest,
-    element_cache::QuasiStaticCondensedDAEElementCache,
-    args::FerriteOperators.CellArgs,
-) = _assemble_condensed_cell!(
-    req,
-    element_cache,
-    args,
-    _qs_linearization(element_cache, _qs_state_weight(req.weights), _qs_rate_weight(req.weights)),
-)
+) = _assemble_condensed_cell!(req, element_cache, args, req.weights)
 
 function FerriteOperators.assemble_cell!(
     req::FerriteOperators.ResidualRequest,
@@ -667,11 +607,12 @@ function FerriteOperators.assemble_cell!(
     dₑ = args.states.u
     Qₑ = _qs_internal_block(element_cache, args.states.q)
     t = FerriteOperators.evaluation_time(args.ctx)
+    rate = _qs_stress_rate(element_cache)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
         dΩ = getdetJdV(cv, qp)
 
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics = compute_kinematic_quantities(rate, cv, qp, dₑ, args.states)
 
         # Stress only, at the state the condensation phase wrote
         P = frozen_reduced_material_routine(
@@ -711,12 +652,6 @@ FerriteOperators.provides_analytic(
     ::FerriteOperators.WeightedJacobianKind,
 ) = true
 
-@inline compute_kinematic_quantities(e::QuasiStaticCondensedSteadyElementCache, qp, dₑ, states) =
-    (∇u = function_gradient(e.cv, qp, dₑ); DeformationGradient(one(∇u) + ∇u))
-
-@inline _qs_linearization(::QuasiStaticCondensedSteadyElementCache, wu, wv) =
-    KinematicLinearization(wu)
-
 function FerriteOperators.condense_cell!(
     element_cache::QuasiStaticCondensedSteadyElementCache,
     args::FerriteOperators.CellArgs,
@@ -729,7 +664,8 @@ function FerriteOperators.condense_cell!(
     correctors = _qs_corrector_buffer(element_cache.correctors)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics =
+            compute_kinematic_quantities(_qs_local_rate(element_cache), cv, qp, dₑ, args.states)
         correctors[qp.i] = condense_material_routine(
             constitutive_model,
             kinematics,
@@ -760,7 +696,8 @@ function FerriteOperators.condense_cell!(
     t = FerriteOperators.evaluation_time(args.ctx)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics =
+            compute_kinematic_quantities(_qs_local_rate(element_cache), cv, qp, dₑ, args.states)
         condense_material_state!(
             constitutive_model,
             kinematics,
@@ -783,18 +720,20 @@ function _assemble_steady_condensed_cell!(
     req,
     element_cache::QuasiStaticCondensedSteadyElementCache,
     args::FerriteOperators.CellArgs,
-    linearization,
+    weights,
 )
     @unpack constitutive_model, internal_cache, cv, coefficient_cache = element_cache
     dₑ = args.states.u
     Qₑ = _qs_internal_block(element_cache, args.states.q)
     correctors = _qs_correctors(element_cache, args)
     t = FerriteOperators.evaluation_time(args.ctx)
+    rate = _qs_stress_rate(element_cache)
+    linearization = _qs_linearization(rate, weights)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
         dΩ = getdetJdV(cv, qp)
 
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics = compute_kinematic_quantities(rate, cv, qp, dₑ, args.states)
 
         P, sensitivities = frozen_material_routine(
             constitutive_model,
@@ -812,27 +751,16 @@ function _assemble_steady_condensed_cell!(
 end
 
 FerriteOperators.assemble_cell!(
-    req::FerriteOperators.JacobianResidualRequest,
+    req::Union{FerriteOperators.JacobianResidualRequest, FerriteOperators.JacobianRequest{:u}},
     element_cache::QuasiStaticCondensedSteadyElementCache,
     args::FerriteOperators.CellArgs,
-) = _assemble_steady_condensed_cell!(req, element_cache, args, KinematicLinearization(true))
-
-FerriteOperators.assemble_cell!(
-    req::FerriteOperators.JacobianRequest{:u},
-    element_cache::QuasiStaticCondensedSteadyElementCache,
-    args::FerriteOperators.CellArgs,
-) = _assemble_steady_condensed_cell!(req, element_cache, args, KinematicLinearization(true))
+) = _assemble_steady_condensed_cell!(req, element_cache, args, _QS_STATE_WEIGHTS)
 
 FerriteOperators.assemble_cell!(
     req::FerriteOperators.WeightedJacobianRequest,
     element_cache::QuasiStaticCondensedSteadyElementCache,
     args::FerriteOperators.CellArgs,
-) = _assemble_steady_condensed_cell!(
-    req,
-    element_cache,
-    args,
-    KinematicLinearization(_qs_state_weight(req.weights)),
-)
+) = _assemble_steady_condensed_cell!(req, element_cache, args, req.weights)
 
 function FerriteOperators.assemble_cell!(
     req::FerriteOperators.ResidualRequest,
@@ -844,11 +772,12 @@ function FerriteOperators.assemble_cell!(
     dₑ = args.states.u
     Qₑ = _qs_internal_block(element_cache, args.states.q)
     t = FerriteOperators.evaluation_time(args.ctx)
+    rate = _qs_stress_rate(element_cache)
 
     @inbounds for qp ∈ QuadratureIterator(cv)
         dΩ = getdetJdV(cv, qp)
 
-        kinematics = compute_kinematic_quantities(element_cache, qp, dₑ, args.states)
+        kinematics = compute_kinematic_quantities(rate, cv, qp, dₑ, args.states)
 
         P = frozen_reduced_material_routine(
             constitutive_model,
@@ -1017,9 +946,6 @@ function _qs_energy_block(e::AnyQuasiStaticCondensedElementCache, states)
     return _qs_internal_block(e, states.q)
 end
 _qs_energy_state(e::QuasiStaticElementCache, ::Nothing, cell, qp, time) =
-    _qs_given_state(e.internal_cache, cell, qp, time)
+    given_state(e.internal_cache, cell, qp, time)
 _qs_energy_state(e::AnyQuasiStaticCondensedElementCache, Qₑ, cell, qp, time) =
     condensed_state(e.constitutive_model, @view Qₑ[:, qp.i])
-_qs_given_state(::EmptyInternalCache, cell, qp, time) = EmptyInternalModel()
-_qs_given_state(cache::TrivialCondensationMaterialStateCache, cell, qp, time) =
-    state(cache, cell, qp, time)

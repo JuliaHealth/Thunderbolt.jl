@@ -175,11 +175,6 @@ and assembles the two parts separately. That is why `material_routine` returns t
     linearization::KinematicLinearization,
 ) = sensitivities.∂P∂F * linearization.∂F∂u + sensitivities.∂P∂Ḟ * linearization.∂Ḟ∂u
 
-# A rate-free scheme has no `∂Ḟ/∂u` to offer, so it may only consume rate-free sensitivities. The
-# missing `KinematicSensitivitiesWithRate` method is the counterpart of `deformation_rate` erroring on
-# a `DeformationGradient`: neither direction of the seam degrades silently.
-@inline consistent_tangent(sensitivities::KinematicSensitivities) = sensitivities.∂P∂F
-
 @doc raw"""
     frozen + correction
 
@@ -195,6 +190,10 @@ carrying a rate cannot be added to partials that have none.
 
 @inline Base.:+(a::KinematicSensitivitiesWithRate, b::KinematicSensitivitiesWithRate) =
     KinematicSensitivitiesWithRate(a.∂P∂F + b.∂P∂F, a.∂P∂Ḟ + b.∂P∂Ḟ)
+
+# A stress which reads the rate, corrected by a local problem which does not.
+@inline Base.:+(a::KinematicSensitivitiesWithRate, b::KinematicSensitivities) =
+    KinematicSensitivitiesWithRate(a.∂P∂F + b.∂P∂F, a.∂P∂Ḟ)
 
 @doc raw"""
     RateTypeCondensationMaterialStateCache
@@ -346,13 +345,33 @@ cannot name the material.
     return P, KinematicSensitivities(∂P∂F)
 end
 
-@inline function material_routine(
+@inline material_routine(
     material_model::AbstractMaterialModel,
     kinematics::DeformationGradientWithRate,
     coefficient_cache,
     state_cache,
     geometry_cache::Ferrite.CellCache,
     qp::QuadraturePoint,
+    time,
+) = _material_routine(
+    rate_dependence(material_model),
+    material_model,
+    kinematics,
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
+    time,
+)
+
+@inline function _material_routine(
+    ::RateIndependent,
+    material_model,
+    kinematics,
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
     time,
 )
     P, ∂P∂F = material_routine(
@@ -367,9 +386,24 @@ end
     return P, KinematicSensitivitiesWithRate(∂P∂F, zero(∂P∂F))
 end
 
+@inline function _material_routine(
+    ::RateDependent,
+    material_model,
+    kinematics,
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
+    time,
+)
+    coefficients = evaluate_coefficient(coefficient_cache, geometry_cache, qp, time)
+    Q = given_state(state_cache, geometry_cache, qp, time)
+    return _frozen_stress_and_tangent(material_model, kinematics, coefficients, Q)
+end
+
 @inline reduced_material_routine(
     material_model::AbstractMaterialModel,
-    kinematics::AbstractKinematics,
+    kinematics::DeformationGradient,
     coefficient_cache,
     state_cache,
     geometry_cache::Ferrite.CellCache,
@@ -384,6 +418,64 @@ end
     qp,
     time,
 )
+
+@inline reduced_material_routine(
+    material_model::AbstractMaterialModel,
+    kinematics::DeformationGradientWithRate,
+    coefficient_cache,
+    state_cache,
+    geometry_cache::Ferrite.CellCache,
+    qp::QuadraturePoint,
+    time,
+) = _reduced_material_routine(
+    rate_dependence(material_model),
+    material_model,
+    kinematics,
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
+    time,
+)
+
+@inline _reduced_material_routine(
+    ::RateIndependent,
+    material_model,
+    kinematics,
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
+    time,
+) = reduced_material_routine(
+    material_model,
+    deformation_gradient(kinematics),
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
+    time,
+)
+
+@inline function _reduced_material_routine(
+    ::RateDependent,
+    material_model,
+    kinematics,
+    coefficient_cache,
+    state_cache,
+    geometry_cache,
+    qp,
+    time,
+)
+    coefficients = evaluate_coefficient(coefficient_cache, geometry_cache, qp, time)
+    Q = given_state(state_cache, geometry_cache, qp, time)
+    return _frozen_stress(material_model, kinematics, coefficients, Q)
+end
+
+# The state of a material which is not condensed: none, or a given function of time.
+given_state(::EmptyInternalCache, cell, qp, time) = EmptyInternalModel()
+given_state(cache::TrivialCondensationMaterialStateCache, cell, qp, time) =
+    state(cache, cell, qp, time)
 
 # --- the condensation phase and the sweeps it feeds -----------------------------------------------
 #
@@ -881,6 +973,9 @@ The inner model's strain energy is taken per unit volume of the **intermediate**
 configuration, so the referential density is $$\\Psi(F) = \\det(F_0)\\, \\Psi^e(F F_0^{-1})$$ and the
 first Piola stress carries the $$\\det(F_0)$$ factor. For isochoric prestress this coincides with the
 per-reference-volume convention; for non-isochoric fields (e.g. kinematic growth) it does not.
+
+A rate dependent inner model is evaluated at $$\dot{F}_{\textrm{e}} = \dot{F} F^{-1}_{0}$$, i.e. the
+prestress is taken as constant in time.
 """
 struct PrestressedMechanicalModel{MM, FF} <: AbstractMaterialModel
     inner_model::MM
@@ -891,6 +986,8 @@ struct PrestressedMechanicalModelCoefficientCache{T1, T2}
     inner_cache::T1
     prestress_cache::T2
 end
+
+rate_dependence(model::PrestressedMechanicalModel) = rate_dependence(model.inner_model)
 
 default_initial_state!(uq, model::PrestressedMechanicalModel) =
     default_initial_state!(uq, model.inner_model)
@@ -914,170 +1011,127 @@ function duplicate_for_device(device, cache::PrestressedMechanicalModelCoefficie
     )
 end
 
-material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache::EmptyInternalCache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-) = prestressed_material_routine(
-    material_model,
-    F,
-    coefficient_cache,
-    state_cache,
+function evaluate_coefficient(
+    cache::PrestressedMechanicalModelCoefficientCache,
     geometry_cache,
-    qp,
-    time,
-)
-material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache::TrivialCondensationMaterialStateCache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-) = prestressed_material_routine(
-    material_model,
-    F,
-    coefficient_cache,
-    state_cache,
-    geometry_cache,
-    qp,
-    time,
-)
-material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache::RateTypeCondensationMaterialStateCache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-) = prestressed_material_routine(
-    material_model,
-    F,
-    coefficient_cache,
-    state_cache,
-    geometry_cache,
-    qp,
-    time,
-)
-function prestressed_material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache,
-    geometry_cache::Ferrite.CellCache,
     qp::QuadraturePoint,
     time,
 )
-    F₀inv = evaluate_coefficient(coefficient_cache.prestress_cache, geometry_cache, qp, time)
-    Fᵉ = F ⋅ F₀inv
-    # The inner model's energy density is defined per unit volume of the *intermediate* (stress-free)
-    # configuration, so the referential density is Ψ(F) = J₀ Ψᵉ(F F₀⁻¹) with J₀ = det F₀ — and the
-    # stress and tangent inherit the factor: P = ∂Ψ/∂F = J₀ Pᵉ F₀⁻ᵀ (Coleman–Noll). For isochoric
-    # prestress (J₀ = 1) this is invisible; for grown states the reference stress is otherwise wrong
-    # by exactly J₀.
-    J₀ = 1 / det(F₀inv)
-    ∂Ψᵉ∂Fᵉ, ∂²Ψᵉ∂Fᵉ² = material_routine(
-        material_model.inner_model,
-        Fᵉ,
-        coefficient_cache.inner_cache,
-        state_cache,
-        geometry_cache,
-        qp,
-        time,
+    return (
+        inner = evaluate_coefficient(cache.inner_cache, geometry_cache, qp, time),
+        F₀inv = evaluate_coefficient(cache.prestress_cache, geometry_cache, qp, time),
     )
-    Pᵉ = ∂Ψᵉ∂Fᵉ # Elastic PK1
-    P = J₀ * Pᵉ ⋅ transpose(F₀inv)
-    Aᵉ = ∂²Ψᵉ∂Fᵉ² # Elastic mixed modulus
-    # TODO condense these steps into a single operation "A_imkn F_jm F_ln"
-    # Pull elastic modulus from intermediate to reference configuration; J₀ is constant in F, so the
-    # tangent simply scales.
-    ∂Pᵉ∂F = Aᵉ ⋅ transpose(F₀inv)
-    ∂P∂F = J₀ * dot_2_1t(∂Pᵉ∂F, F₀inv)
-    return P, ∂P∂F
 end
 
-reduced_material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache::EmptyInternalCache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-) = reduced_prestressed_material_routine(
-    material_model,
-    F,
-    coefficient_cache,
-    state_cache,
-    geometry_cache,
-    qp,
-    time,
-)
-reduced_material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache::TrivialCondensationMaterialStateCache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-) = reduced_prestressed_material_routine(
-    material_model,
-    F,
-    coefficient_cache,
-    state_cache,
-    geometry_cache,
-    qp,
-    time,
-)
-reduced_material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache::RateTypeCondensationMaterialStateCache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-) = reduced_prestressed_material_routine(
-    material_model,
-    F,
-    coefficient_cache,
-    state_cache,
-    geometry_cache,
-    qp,
-    time,
-)
-function reduced_prestressed_material_routine(
-    material_model::PrestressedMechanicalModel,
-    F::Tensor{2},
-    coefficient_cache,
-    state_cache,
-    geometry_cache::Ferrite.CellCache,
-    qp::QuadraturePoint,
-    time,
-)
-    F₀inv = evaluate_coefficient(coefficient_cache.prestress_cache, geometry_cache, qp, time)
-    Fᵉ = F ⋅ F₀inv
-    ∂Ψᵉ∂Fᵉ = reduced_material_routine(
-        material_model.inner_model,
-        Fᵉ,
-        coefficient_cache.inner_cache,
-        state_cache,
-        geometry_cache,
-        qp,
-        time,
-    )
-    Pᵉ = ∂Ψᵉ∂Fᵉ # Elastic PK1
-    # Same J₀ = det F₀ pushforward as in `prestressed_material_routine` — see the derivation there.
-    P = (1 / det(F₀inv)) * Pᵉ ⋅ transpose(F₀inv)
-    return P
+# The inner model's energy density is defined per unit volume of the *intermediate* (stress-free)
+# configuration, so the referential density is Ψ(F) = J₀ Ψᵉ(F F₀⁻¹) with J₀ = det F₀ — and the
+# stress and tangent inherit the factor: P = ∂Ψ/∂F = J₀ Pᵉ F₀⁻ᵀ (Coleman–Noll). For isochoric
+# prestress (J₀ = 1) this is invisible; for grown states the reference stress is otherwise wrong
+# by exactly J₀.
+@inline _pull_back_stress(Pᵉ, F₀inv) = Pᵉ ⋅ transpose(F₀inv) / det(F₀inv)
+
+# J₀ is constant in F, so the modulus simply scales.
+# TODO condense these steps into a single operation "A_imkn F_jm F_ln"
+@inline _pull_back_modulus(Aᵉ, F₀inv) = dot_2_1t(Aᵉ ⋅ transpose(F₀inv), F₀inv) / det(F₀inv)
+
+function stress_function(model::PrestressedMechanicalModel, F::Tensor{2}, coefficients, state)
+    (; inner, F₀inv) = coefficients
+    Pᵉ = stress_function(model.inner_model, F ⋅ F₀inv, inner, state)
+    return _pull_back_stress(Pᵉ, F₀inv)
 end
+
+function stress_and_tangent(model::PrestressedMechanicalModel, F::Tensor{2}, coefficients, state)
+    (; inner, F₀inv) = coefficients
+    Pᵉ, ∂Pᵉ∂Fᵉ = stress_and_tangent(model.inner_model, F ⋅ F₀inv, inner, state)
+    return _pull_back_stress(Pᵉ, F₀inv), _pull_back_modulus(∂Pᵉ∂Fᵉ, F₀inv)
+end
+
+# Reached if the inner model reads the rate.
+function _stress_function_rate(
+    ::RateDependent,
+    model::PrestressedMechanicalModel,
+    F::Tensor{2},
+    Ḟ::Tensor{2},
+    coefficients,
+    state,
+)
+    (; inner, F₀inv) = coefficients
+    Pᵉ = stress_function(model.inner_model, F ⋅ F₀inv, Ḟ ⋅ F₀inv, inner, state)
+    return _pull_back_stress(Pᵉ, F₀inv)
+end
+
+function _stress_and_tangent_rate(
+    ::RateDependent,
+    model::PrestressedMechanicalModel,
+    F::Tensor{2},
+    Ḟ::Tensor{2},
+    coefficients,
+    state,
+)
+    (; inner, F₀inv) = coefficients
+    Pᵉ, ∂Pᵉ∂Fᵉ, ∂Pᵉ∂Ḟᵉ = stress_and_tangent(model.inner_model, F ⋅ F₀inv, Ḟ ⋅ F₀inv, inner, state)
+    return _pull_back_stress(Pᵉ, F₀inv),
+    _pull_back_modulus(∂Pᵉ∂Fᵉ, F₀inv),
+    _pull_back_modulus(∂Pᵉ∂Ḟᵉ, F₀inv)
+end
+
+# The local problem is the one of the inner model, posed at the elastic part of the deformation.
+condensed_state(model::PrestressedMechanicalModel, Qflat) =
+    condensed_state(model.inner_model, Qflat)
+
+function solve_local_constraint(
+    F::Tensor{2},
+    coefficients,
+    model::PrestressedMechanicalModel,
+    state_cache::AnyCondensationMaterialStateCache,
+    args...,
+)
+    (; inner, F₀inv) = coefficients
+    Q, ∂P∂QdQdF = solve_local_constraint(F ⋅ F₀inv, inner, model.inner_model, state_cache, args...)
+    return Q, _pull_back_modulus(∂P∂QdQdF, F₀inv)
+end
+function solve_local_constraint(
+    F::Tensor{2},
+    Ḟ::Tensor{2},
+    coefficients,
+    model::PrestressedMechanicalModel,
+    state_cache::RateDependentCondensationMaterialStateCache,
+    args...,
+)
+    (; inner, F₀inv) = coefficients
+    Q, ∂P∂QdQdF, ∂P∂QdQdḞ =
+        solve_local_constraint(F ⋅ F₀inv, Ḟ ⋅ F₀inv, inner, model.inner_model, state_cache, args...)
+    return Q, _pull_back_modulus(∂P∂QdQdF, F₀inv), _pull_back_modulus(∂P∂QdQdḞ, F₀inv)
+end
+solve_local_state!(
+    F::Tensor{2},
+    coefficients,
+    model::PrestressedMechanicalModel,
+    state_cache::AnyCondensationMaterialStateCache,
+    args...,
+) = solve_local_state!(
+    F ⋅ coefficients.F₀inv,
+    coefficients.inner,
+    model.inner_model,
+    state_cache,
+    args...,
+)
+solve_local_state!(
+    F::Tensor{2},
+    Ḟ::Tensor{2},
+    coefficients,
+    model::PrestressedMechanicalModel,
+    state_cache::RateDependentCondensationMaterialStateCache,
+    args...,
+) = solve_local_state!(
+    F ⋅ coefficients.F₀inv,
+    Ḟ ⋅ coefficients.F₀inv,
+    coefficients.inner,
+    model.inner_model,
+    state_cache,
+    args...,
+)
+
 setup_internal_cache(
     material_model::PrestressedMechanicalModel,
     qr::QuadratureRule,
@@ -2212,25 +2266,8 @@ function strain_energy_density_at(model, coefficient_cache, F, Q, cell, qp, time
     return strain_energy_density(model, F, coefficients, Q)
 end
 
-# The prestressed model's coefficient cache is a pair, and its energy is the inner one's per unit
-# volume of the intermediate configuration -- see `PrestressedMechanicalModel`.
-function strain_energy_density_at(
-    model::PrestressedMechanicalModel,
-    coefficient_cache::PrestressedMechanicalModelCoefficientCache,
-    F,
-    Q,
-    cell,
-    qp,
-    time,
-)
-    F₀inv = evaluate_coefficient(coefficient_cache.prestress_cache, cell, qp, time)
-    return strain_energy_density_at(
-        model.inner_model,
-        coefficient_cache.inner_cache,
-        F ⋅ F₀inv,
-        Q,
-        cell,
-        qp,
-        time,
-    ) / det(F₀inv)
+# Per unit volume of the intermediate configuration -- see `PrestressedMechanicalModel`.
+function strain_energy_density(model::PrestressedMechanicalModel, F, coefficients, Q)
+    (; inner, F₀inv) = coefficients
+    return strain_energy_density(model.inner_model, F ⋅ F₀inv, inner, Q) / det(F₀inv)
 end

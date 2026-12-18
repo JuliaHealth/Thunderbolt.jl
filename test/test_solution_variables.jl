@@ -2,6 +2,7 @@ using Test
 using Thunderbolt
 using OrdinaryDiffEqOperatorSplitting
 using LinearAlgebra
+using LinearSolve
 using OrderedCollections
 using StaticArrays
 using FerriteInterfaceElements
@@ -15,8 +16,14 @@ function dof_coordinates(form, φsym)
 end
 
 # A 2D box with a monodomain model on it. `ion` and `coords` are what the individual tests vary.
-function ep_form(; ion = T.FHNModel(), n = 4, coords = :cartesian, φsym = :φₘ, ssym = :s)
-    mesh = generate_mesh(Quadrilateral, (n, n), Vec{2}((0.0, 0.0)), Vec{2}((1.0, 1.0)))
+function ep_form(;
+    ion = T.FHNModel(),
+    n = 4,
+    mesh = generate_mesh(Quadrilateral, (n, n), Vec{2}((0.0, 0.0)), Vec{2}((1.0, 1.0))),
+    coords = :cartesian,
+    φsym = :φₘ,
+    ssym = :s,
+)
     cs = coords === :cartesian ? CartesianCoordinateSystem(mesh) : coords
     model = MonodomainModel(
         ConstantCoefficient(1.0),
@@ -108,6 +115,35 @@ end
         for j = 1:6
             @test all(≈(expected[j+1]), @view s[j, :])
         end
+    end
+
+    @testset "A global variable carries its default" begin
+        v = Thunderbolt.GlobalVariable(:V, 2, 1.5)
+        u = zeros(3)
+        Thunderbolt.default_initial_condition!(u, v)
+        @test u == [0.0, 1.5, 0.0]
+
+        w = Thunderbolt.translate(v, 4:6)
+        @test Thunderbolt.variable_indices(w) == 5:5
+        @test w.default == 1.5
+        @test Thunderbolt.GlobalVariable(:p, 1).default == 0.0
+    end
+
+    @testset "Single state of a local state variable" begin
+        ion = T.ParametrizedPCG2019Model{Float64}()
+        mesh, form = ep_form(; ion)
+        u = create_initial_condition(form)
+        expected = T.default_initial_state(ion)
+        f = solution_indices(form, :s, :f)
+        @test length(f) == ndofs(form.functions[1].dh)
+        @test all(≈(expected[4]), u[f])
+        # One entry per point, in point order -- which is the dof order of the potential.
+        @test solution_indices(form, :s, :φₘ) == solution_indices(form, :φₘ)
+        @test_throws ErrorException solution_indices(form, :s, :nope)
+        @test_throws ErrorException solution_indices(form, :φₘ, :f)
+
+        outer = GenericSplitFunction((T.NullFunction(3), form), (1:3, 4:(3+solution_size(form))))
+        @test solution_indices(outer, :s, :f) == f .+ 3
     end
 
     @testset "Layout agrees with the solver cache" begin
@@ -212,5 +248,99 @@ end
         setvariable!(u, form, :sfast, -1.0)
         @test all(==(-1.0), getvariable(u, form, :sfast))
         @test getvariable(u, form, :sslow) == before
+    end
+end
+
+@testset "Named cell inputs" begin
+    cartesian(mesh) = CartesianCoordinateSystem(mesh)
+
+    @testset "One subdomain" begin
+        mesh = generate_mesh(Quadrilateral, (4, 4), Vec{2}((0.0, 0.0)), Vec{2}((1.0, 1.0)))
+        stretch = DofFieldCoefficient(mesh, :λ => LagrangeCollection{1}())
+        fill!(stretch.values, 1.0)
+        inputs = (; x = cartesian(mesh), λ = stretch, a = ConstantCoefficient(2))
+        _, form = ep_form(; mesh, coords = inputs)
+        x = form.functions[2].x
+        coords = dof_coordinates(form, :φₘ)
+
+        @test length(x) == length(coords)
+        @test x[3] === (x = coords[3], λ = 1.0, a = 2)
+        @test isbitstype(eltype(x))
+
+        # The cell reads the current values of a `DofFieldCoefficient`.
+        stretch.values[3] = 1.2
+        @test x[3].λ == 1.2
+        @test x[4].λ == 1.0
+
+        # A spatial initializer is handed what the cell is handed.
+        u = create_initial_condition(form)
+        setvariable!(u, form, :s, p -> p.λ + p.x[1])
+        @test getvariable(u, form, :s) ≈ [p.λ + p.x[1] for p in x]
+    end
+
+    @testset "A dof field needs the interpolation of the transmembrane potential" begin
+        mesh = generate_mesh(Quadrilateral, (4, 4), Vec{2}((0.0, 0.0)), Vec{2}((1.0, 1.0)))
+        stretch = DofFieldCoefficient(mesh, :λ => LagrangeCollection{2}())
+        @test_throws ErrorException ep_form(; mesh, coords = (; λ = stretch))
+    end
+
+    @testset "Subdomains with different inputs" begin
+        grid = generate_grid(Quadrilateral, (8, 8), Vec{2}((-1.0, -1.0)), Vec{2}((1.0, 1.0)))
+        addcellset!(grid, "Fast", x -> norm(x, Inf) ≤ 0.5)
+        addcellset!(grid, "Slow", setdiff(OrderedSet(1:getncells(grid)), getcellset(grid, "Fast")))
+        mesh = to_mesh(insert_interfaces(grid, ["Fast", "Slow"]))
+        stretch = DofFieldCoefficient(mesh, :λ => LagrangeCollection{1}(); subdomains = ["Fast"])
+        fill!(stretch.values, 1.0)
+        monodomain(ion, inputs, ssym) = MonodomainModel(
+            ConstantCoefficient(1.0),
+            ConstantCoefficient(1.0),
+            ConstantCoefficient(SymmetricTensor{2, 2, Float64}((1.0e-4, 0, 1.0e-4))),
+            T.NoStimulationProtocol(),
+            ion,
+            inputs,
+            :φₘ,
+            ssym,
+        )
+        models = Dict(
+            "Fast" => monodomain(
+                T.StretchActivatedAlievPanfilovModel(),
+                (; x = cartesian(mesh), λ = stretch),
+                :sfast,
+            ),
+            "Slow" => monodomain(T.FHNModel(), CellIndexCoordinateSystem(), :sslow),
+            "interfaces" => InterfaceDiffusionModel(ConstantCoefficient(1.0), :φₘ, :φₘi),
+        )
+        form = semidiscretize(
+            ReactionDiffusionSplit(models),
+            FiniteElementDiscretization(
+                Dict(
+                    :φₘ => LagrangeCollection{1}(),
+                    :φₘi => T.InterfaceCollection(LagrangeCollection{1}()),
+                ),
+            ),
+            mesh,
+        )
+        fast = only(f for f in form.functions[2].functions if f.name === :sfast)
+        slow = only(f for f in form.functions[2].functions if f.name === :sslow)
+        @test eltype(slow.x) === Int
+        @test all(p -> norm(p.x, Inf) ≤ 0.5 + 1e-12 && p.λ == 1.0, fast.x)
+
+        # Stretching the fast subdomain depolarizes its cells.
+        stretch.values .= 1.2
+        @test all(p -> p.λ == 1.2, fast.x)
+        u = create_initial_condition(form)
+        integrator = init(
+            OperatorSplittingProblem(form, u, (0.0, 0.1)),
+            LieTrotterGodunov((
+                BackwardEulerSolver(inner_solver = KrylovJL_CG()),
+                ForwardEulerCellSolver(),
+            ));
+            dt = 0.01,
+            verbose = false,
+        )
+        solve!(integrator)
+        φ = getvariable(integrator.u, form, :φₘ)
+        fastdofs = T.collect_dofs_on_subdomain(form.functions[1].dh, mesh, "Fast")
+        @test all(>(0), φ[collect(fastdofs)])
     end
 end

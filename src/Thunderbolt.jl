@@ -29,20 +29,21 @@ import FerriteOperators:
     MatrixFreeAction,
     BlockRowAssembly,
     StandardOperatorSpecification,
+    OperatorPattern,
     SequentialScheduling,
     ColoredScheduling,
     AbstractGPUDevice,
     AbstractNonlinearIntegrator,
     AbstractCondensedNonlinearIntegrator,
+    NonlinearCompositeIntegrator,
+    NonlinearMultiDomainIntegrator,
     AbstractNonlinearOperator,
     QuadratureRuleCollection,
     getquadraturerule,
     setup_element_cache,
     AbstractVolumetricElementCache,
     AbstractSurfaceElementCache,
-    EmptySurfaceElementCache,
     EmptyVolumetricElementCache,
-    FacetItemDomain,
     update_linearization!,
     evaluate!,
     assemble_cell!,
@@ -74,6 +75,8 @@ import FerriteOperators:
     internal_variable_offset,
     AbstractBilinearIntegrator,
     AbstractLinearIntegrator,
+    BilinearMultiDomainIntegrator,
+    LinearMultiDomainIntegrator,
     assemble_facet!,
     functional_value_type,
     value_type
@@ -95,8 +98,7 @@ import FerriteOperators:
     get_range_for_cell,
     evaluate_quadrature!,
     get_dof_handler,
-    get_strategy,
-    get_subdomain_caches
+    get_strategy
 
 import Unrolled: @unroll
 import FastBroadcast: @..
@@ -224,7 +226,6 @@ include("disambiguation.jl")
 
 # TODO where to put these?
 include("modeling/rsafdq2022.jl")
-include("discretization/rsafdq-operator.jl")
 
 # Last: the workload solves have to see every model, discretization and solver above.
 include("precompile.jl")
@@ -252,8 +253,17 @@ export
     FieldCoefficient,
     SpectralTensorCoefficient,
     SpatiallyHomogeneousDataField,
+    DofFieldCoefficient,
     setup_coefficient_cache,
     evaluate_coefficient,
+    # Transfer between meshes and between solution and parameters
+    NodalIntergridInterpolation,
+    FiberStretchTransfer,
+    FiberStretch,
+    ElectromechanicsModel,
+    ParameterSynchronizer,
+    ChildParameters,
+    CopyTransfer,
     # Collections
     LagrangeCollection,
     DiscontinuousLagrangeCollection,
@@ -308,6 +318,8 @@ export
     ElastodynamicsFunction,
     PK1Model,
     PrestressedMechanicalModel,
+    KelvinVoigtModel,
+    LinearViscousStress,
     # Passive material models
     NullEnergyModel,
     NullCompressionPenalty,
@@ -355,9 +367,12 @@ export
     # FSI
     RSAFDQ2022Model,
     RSAFDQ2022Split,
+    RSAFDQ2022FlowConstrained,
     LumpedFluidSolidCoupler,
     ChamberVolumeCoupling,
     Pressure3D0DVolumeCoupler,
+    PrescribedChamberVolumes,
+    LumpedCirculationTerm,
     ChamberVolumeFunctional,
     chamber_volume,
     # Microstructure
@@ -406,6 +421,7 @@ export
     HomotopyPathSolver,
     BackwardEulerSolver,
     NewmarkSolver,
+    GeneralizedAlphaSolver,
     PIDController,
     # Super-time-stepping families
     RKC1,

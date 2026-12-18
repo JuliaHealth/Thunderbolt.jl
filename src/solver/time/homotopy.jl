@@ -40,11 +40,7 @@ check_internal_variables_are_rate_free(f) = nothing
 check_internal_variables_are_rate_free(f::QuasiStaticFunction) =
     foreach(_check_model_is_rate_free, _volume_models(get_volume_integrator(f)))
 
-# Unknown integrator types deliberately have no fallback here: silently skipping the check would be
-# worse than the `MethodError`.
-_volume_models(integrator::NonlinearIntegrator) = (integrator.volume_model,)
-_volume_models(integrator::NonlinearMultiDomainIntegrator2) =
-    (subintegrator.volume_model for subintegrator in values(integrator.subintegrators))
+_volume_models(integrator) = (term.volume_model for (_, term) in _cell_terms(integrator))
 
 """
     check_weak_boundary_conditions_are_rate_free(f)
@@ -58,17 +54,10 @@ Without this the combination fails inside the assembly loop, where the message i
 """
 check_weak_boundary_conditions_are_rate_free(f) = nothing
 check_weak_boundary_conditions_are_rate_free(f::QuasiStaticFunction) =
-    foreach(_check_facet_model_is_rate_free, _facet_models(get_volume_integrator(f)))
+    foreach(_facet_terms(get_volume_integrator(f))) do term
+        _check_facet_model_is_rate_free(term.facet_model)
+    end
 
-_facet_models(integrator::NonlinearIntegrator) = (integrator.facet_model,)
-_facet_models(integrator::NonlinearMultiDomainIntegrator2) =
-    (subintegrator.facet_model for subintegrator in values(integrator.subintegrators))
-
-# A facet model is either one boundary condition or a tuple of them. Anything else -- a wrapper this
-# check does not know -- is passed over rather than guessed at; the assembly still refuses it, only
-# less legibly.
-_check_facet_model_is_rate_free(facet_model::Tuple) =
-    foreach(_check_facet_model_is_rate_free, facet_model)
 _check_facet_model_is_rate_free(bc::ConsistencyCheckWeakBoundaryCondition) =
     _check_facet_model_is_rate_free(bc.bc)
 _check_facet_model_is_rate_free(bc) = nothing
@@ -78,6 +67,42 @@ _check_facet_model_is_rate_free(bc::AbstractViscousWeakBoundaryCondition) = erro
     "previous solution nor a timestep. Use a time integrator instead — `BackwardEulerSolver` for a " *
     "quasi-static problem, or `NewmarkSolver` when inertia matters. The corresponding spring " *
     "(`RobinBC`, `NormalSpringBC`) resists the displacement and is accepted here.",
+)
+
+"""
+    check_stress_is_rate_free(f)
+
+Reject a material whose stress reads the deformation rate, e.g. a [`KelvinVoigtModel`](@ref), which
+continuation cannot form.
+"""
+check_stress_is_rate_free(f) = nothing
+check_stress_is_rate_free(f::QuasiStaticFunction) =
+    foreach(_volume_models(get_volume_integrator(f))) do model
+        _check_stress_is_rate_free(rate_dependence(model.material_model), model.material_model)
+    end
+
+_check_stress_is_rate_free(::RateIndependent, material_model) = nothing
+_check_stress_is_rate_free(::RateDependent, material_model) = error(
+    "The stress of $(typeof(material_model).name.name) reads the deformation rate, which " *
+    "`HomotopyPathSolver` cannot supply: continuation has neither a previous solution nor a " *
+    "timestep. Use a time integrator instead, e.g. `BackwardEulerSolver` or `NewmarkSolver`.",
+)
+
+"""
+    check_algebraic_term_is_rate_free(f)
+
+Reject an algebraic term which reads a rate, e.g. the circuit of a monolithic 3D-0D problem. The
+counterpart of [`check_internal_variables_are_rate_free`](@ref) for the rows outside the mesh.
+"""
+check_algebraic_term_is_rate_free(f) = nothing
+check_algebraic_term_is_rate_free(f::QuasiStaticFunction) =
+    _check_algebraic_term_is_rate_free(_algebraic_term(get_volume_integrator(f), f.dh))
+
+_check_algebraic_term_is_rate_free(term) = nothing
+_check_algebraic_term_is_rate_free(term::LumpedCirculationTerm) = error(
+    "A `LumpedCirculationTerm` integrates the states of its circuit in time, which " *
+    "`HomotopyPathSolver` cannot do: continuation supplies neither a previous solution nor a " *
+    "timestep. Use `BackwardEulerSolver`, or split the model with `RSAFDQ2022Split`.",
 )
 
 function _check_model_is_rate_free(model)
@@ -105,17 +130,20 @@ setup_local_solver_cache(f::QuasiStaticFunction, solver::HomotopyPathSolver) =
 # could solve -- a `NullFunction` has no elements at all.
 setup_local_solver_cache(f, ::HomotopyPathSolver) = nothing
 
-setup_stage_operator(
+function setup_stage_operator(
     f::AbstractSemidiscreteFunction,
     solver::HomotopyPathSolver,
     local_solver_cache,
     t₀,
-) = setup_operator(
-    get_strategy(f),
-    _annotate_with_local_solver_cache(get_volume_integrator(f), local_solver_cache),
-    f.dh;
-    slots = THUNDERBOLT_STAGE_SLOTS,
 )
+    integrator = _annotate_with_local_solver_cache(get_volume_integrator(f), local_solver_cache)
+    return setup_operator(
+        _stage_strategy(get_strategy(f), integrator, f.dh, getch(f), solver),
+        integrator,
+        f.dh;
+        slots = THUNDERBOLT_STAGE_SLOTS,
+    )
+end
 
 # A `NullFunction` matches both the null method (any solver) and the continuation method (any
 # function), and neither signature dominates. The answer is the null operator either way.
@@ -137,9 +165,7 @@ setup_stage_operator(
 )
 
 # Continuation is load stepping: there is no timestep and no rate to reconstruct, so the context
-# carries the pseudo-time alone and the scheme matrix is the plain `∂F/∂u`. `f` selects the
-# parameter bag: most functions need none, but e.g. `RSAFDQ20223DFunction` overrides this to carry
-# the solver-supplied chamber reference volumes (see `rsafdq2022.jl`).
+# carries the pseudo-time alone and the scheme matrix is the plain `∂F/∂u`.
 _homotopy_stage_evaluation(f, t) = StageEvaluation(;
     ctx       = TimeIntegrationContext(t, zero(t), zero(t)),
     condensed = _homotopy_condenses(f),
@@ -159,7 +185,9 @@ function setup_solver_cache(
     alias_u     = false,
 )
     check_internal_variables_are_rate_free(f)
+    check_stress_is_rate_free(f)
     check_weak_boundary_conditions_are_rate_free(f)
+    check_algebraic_term_is_rate_free(f)
     # The stage carries the operator, so it is built before the solver cache that works on it. A
     # continuation offers neither a previous solution nor a timestep, so its context is the bare
     # pseudo-time; `_homotopy_stage_evaluation` decides what else `f` needs in `p`.

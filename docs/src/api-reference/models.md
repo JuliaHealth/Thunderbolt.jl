@@ -12,6 +12,7 @@ FieldCoefficient
 AnalyticalCoefficient
 SpectralTensorCoefficient
 SpatiallyHomogeneousDataField
+DofFieldCoefficient
 setup_coefficient_cache
 evaluate_coefficient
 ElastodynamicsModel
@@ -73,6 +74,7 @@ GeneralizedHillModel
 ActiveStressModel
 PK1Model
 PrestressedMechanicalModel
+KelvinVoigtModel
 ```
 
 The energetic part of a material, for the energy diagnostics:
@@ -123,6 +125,13 @@ PiersantiActiveStress
 Guccione1993ActiveModel
 ```
 
+### Viscous Stresses
+
+```@docs
+LinearViscousStress
+Thunderbolt.viscous_stress
+```
+
 ### Compression
 
 ```@docs
@@ -158,6 +167,7 @@ AnalyticalTransmembraneStimulationProtocol
 ```@docs
 Thunderbolt.ParametrizedFHNModel
 Thunderbolt.ParametrizedPCG2019Model
+Thunderbolt.ParametrizedStretchActivatedAlievPanfilovModel
 ```
 
 
@@ -187,10 +197,22 @@ Thunderbolt.AbstractCoupler
 ```@docs
 LumpedFluidSolidCoupler
 Pressure3D0DVolumeCoupler
+PrescribedChamberVolumes
+LumpedCirculationTerm
 ChamberVolumeCoupling
 Thunderbolt.volume_integral
+Thunderbolt.volume_rate_integral
+Thunderbolt.flow_multiplier_symbol
 RSAFDQ2022Split
+RSAFDQ2022FlowConstrained
 RSAFDQ2022Model
 chamber_volume
 ChamberVolumeFunctional
+```
+
+### Electromechanics
+
+```@docs
+ElectromechanicsModel
+FiberStretch
 ```

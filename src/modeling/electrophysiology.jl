@@ -409,7 +409,8 @@ struct MonodomainModel{
     # generalized coordinate, a cell index. It sits here next to `κ` and `stim` because it is a modelling
     # choice like any other spatially varying input, and because a `Dict` of subdomain models can then
     # give a 1D Purkinje network and 3D tissue different coordinate systems. `nothing` when the cell model
-    # ignores its coordinate.
+    # ignores its coordinate. A named tuple of coefficients hands the cell model the named tuple of
+    # their values. A `DofFieldCoefficient` is not evaluated once: the cell reads its current values.
     cell_coordinates::CS
     transmembrane_solution_symbol::Symbol
     internal_state_symbol::Symbol

@@ -214,6 +214,61 @@ end
         @test decay[3] < decay[2] < decay[1] - 0.05
     end
 
+    @testset "Generalized-α" begin
+        # Free vibration of the bar, about two thirds of a period.
+        function swing(solver, Δt; adaptive = false, kwargs...)
+            f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
+            problem = ElastodynamicsProblem(
+                f,
+                zeros(solution_size(f)),
+                bending_velocity(f, 0.2),
+                (0.0, 0.48),
+            )
+            integrator = init(problem, solver; dt = Δt, adaptive, verbose = false, kwargs...)
+            solve!(integrator)
+            @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+            return integrator
+        end
+
+        @testset "without damping it is the average acceleration rule" begin
+            undamped = swing(GeneralizedAlphaSolver(; ρ∞ = 1.0), 0.02)
+            newmark = swing(NewmarkSolver(), 0.02)
+            @test undamped.u ≈ newmark.u rtol = 1e-8
+            @test acceleration(undamped) ≈ acceleration(newmark) rtol = 1e-6
+        end
+
+        @testset "second order with damping" begin
+            # The setup of "Convergence order in time", whose steps resolve the modes of the mesh.
+            tend, Δt₀ = 0.02, 0.02 / 4
+            v0 = bending_velocity(elastodynamic_bar(), 20.0)
+            function run(solver, Δt)
+                f = elastodynamic_bar()
+                problem = ElastodynamicsProblem(f, zeros(solution_size(f)), v0, (0.0, tend))
+                integrator = init(problem, solver; dt = Δt, adaptive = false, verbose = false)
+                solve!(integrator)
+                return copy(integrator.u)
+            end
+            reference = run(NewmarkSolver(), Δt₀ / 64)
+            errors =
+                [norm(run(GeneralizedAlphaSolver(; ρ∞ = 0.5), Δt₀ / r) - reference) for r in (2, 4)]
+            @test log2(errors[1] / errors[2]) ≈ 2.0 atol = 0.15
+        end
+
+        @testset "a smaller ρ∞ dissipates more" begin
+            # The step does not resolve the fast modes of the mesh, which dominate the acceleration.
+            a = map((1.0, 0.8, 0.5)) do ρ∞
+                norm(acceleration(swing(GeneralizedAlphaSolver(; ρ∞), 0.02)))
+            end
+            @test a[3] < a[2] < a[1]
+        end
+
+        @testset "the step size is fixed" begin
+            solver = GeneralizedAlphaSolver(; ρ∞ = 0.5)
+            @test !SciMLBase.isadaptive(solver)
+            @test_throws "step size control" swing(solver, 0.02; adaptive = true)
+        end
+    end
+
     # The sharpest statement available from outside is the step count: a controller using the right
     # order drives `Δt ∝ tol^(1/3)`, so the number of steps grows by `10^(1/3) ≈ 2.15` per decade of
     # tolerance. The window excludes the neighbouring exponents (order 1 → 3.16, order 3 → 1.78).
@@ -458,6 +513,46 @@ end
             integrator.t ≈ t || (mismatched |= !(v ≈ velocity(integrator)))
         end
         @test mismatched
+    end
+
+    @testset "Velocity and acceleration at the initial time, before the first step" begin
+        f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
+        u0 = zeros(solution_size(f))
+        u0[solution_indices_of_displacement(f)] .= 0.1 .* bending_velocity(f, 0.2)
+        integrator = init(
+            ElastodynamicsProblem(f, u0, bending_velocity(f, 0.2), (0.0, 1.0)),
+            NewmarkSolver(),
+            dt = 0.3,
+            verbose = false,
+        )
+        @test !iszero(velocity(integrator)) && !iszero(acceleration(integrator))
+        @test velocity(integrator, 0.0) == velocity(integrator)
+        @test acceleration(integrator, 0.0) == acceleration(integrator)
+    end
+
+    @testset "The stage operator multiplies as its matrix" begin
+        f = elastodynamic_bar(ncells = (2, 1, 1), ρ = 1.0e-2)
+        integrator = init(
+            ElastodynamicsProblem(f, zeros(solution_size(f)), bending_velocity(f, 0.2), (0.0, 1.0)),
+            NewmarkSolver(),
+            dt = 0.01,
+            adaptive = false,
+            verbose = false,
+        )
+        step!(integrator)
+        stage_op = Thunderbolt.getoperator(integrator.cache.stage.stage_function)
+        x = collect(range(-1.0, 1.0, size(stage_op, 2)))
+        out = zero(x)
+        mul!(out, stage_op, x)
+        @test out ≈ Thunderbolt.getJ(stage_op) * x
+    end
+
+    @testset "A spectral radius outside [0, 1] is refused" begin
+        f = elastodynamic_bar(ncells = (1, 1, 1))
+        problem = ElastodynamicsProblem(f, zeros(solution_size(f)), (0.0, 1.0))
+        for ρ∞ in (-0.1, 1.5, 2.0)
+            @test_throws ArgumentError init(problem, GeneralizedAlphaSolver(; ρ∞), dt = 0.1)
+        end
     end
 
     @testset "Facet models reach the assembly" begin
@@ -765,6 +860,41 @@ end
     # How the traction scales with the viscosity is pinned exactly in `test_elements.jl`. It is not
     # asserted here: damping one end of the bar changes which mode it deforms in, so the displacement
     # norm is not monotone in the coefficient and any inequality would be reading the mode change.
+end
+
+@testset "A Kelvin-Voigt material damps under Newmark" begin
+    # Average acceleration, so that the scheme itself conserves and the decay is the material's.
+    function swing_decay(material)
+        tend = 2.2
+        f = elastodynamic_bar(; ncells = (2, 1, 1), ρ = 1.0e-2, material)
+        integrator = init(
+            ElastodynamicsProblem(
+                f,
+                zeros(solution_size(f)),
+                bending_velocity(f, 0.2),
+                (0.0, tend),
+            ),
+            NewmarkSolver(),
+            dt = 5.0e-3,
+            adaptive = false,
+            verbose = false,
+        )
+        first_swing, last_swing = 0.0, 0.0
+        while integrator.t < tend - 1.0e-12
+            step!(integrator)
+            amplitude = norm(integrator.u[solution_indices_of_displacement(f)], Inf)
+            integrator.t < tend / 3 && (first_swing = max(first_swing, amplitude))
+            integrator.t > 2tend / 3 && (last_swing = max(last_swing, amplitude))
+        end
+        @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+        return last_swing / first_swing
+    end
+    elastic = PK1Model(Guccione1991PassiveModel(), ORTHO_MS)
+    damped(η) = KelvinVoigtModel(elastic, LinearViscousStress(; η))
+
+    @test swing_decay(elastic) ≈ 1.0 atol=0.05
+    @test swing_decay(damped(1e-2)) < 0.9
+    @test swing_decay(damped(1e-1)) < swing_decay(damped(1e-2))
 end
 
 @testset "Newmark with a plain Newton" begin

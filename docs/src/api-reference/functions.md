@@ -10,7 +10,6 @@ Thunderbolt.AbstractSolidMechanicsFunction
 PointwiseODEFunction
 AffineODEFunction
 QuasiStaticFunction
-Thunderbolt.RSAFDQ20223DFunction
 ElastodynamicsFunction
 ```
 

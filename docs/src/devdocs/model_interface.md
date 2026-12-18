@@ -140,10 +140,17 @@ bare tensors, so automatic differentiation closures still capture leaf values ra
 
 A material whose stress reads the rate declares `rate_dependence(model) = RateDependent()` and
 implements the five-argument `stress_and_tangent(model, F, Ḟ, coefficients, state)` returning
-`(P, ∂P∂F, ∂P∂Ḟ)`. It never learns how the rate was formed: the scheme hands the element an
-`AffineVelocity`, carrying the slope `∂Ḟ/∂u` and the displacement at which the reconstructed velocity
-vanishes — `1/Δt` with the previous solution for backward Euler, `γ/(βΔt)` with a different reference
-for Newmark (see [Newmark-β for second order systems](@ref theory_newmark)).
+`(P, ∂P∂F, ∂P∂Ḟ)`, together with the five-argument `stress_function` for the residual-only path.
+The element offers the rate to such a material whichever internal variables it carries. The material
+never learns how the rate was formed: the scheme hands the element an `AffineRate`, carrying the
+slope `∂Ḟ/∂u` and the displacement at which the reconstructed velocity vanishes — `1/Δt` with the
+previous solution for backward Euler, `γ/(βΔt)` with a different reference for Newmark (see
+[Newmark-β for second order systems](@ref theory_newmark)).
+
+[`KelvinVoigtModel`](@ref) is such a material: it adds a viscous stress in parallel to any material
+which implements the functions above. A new viscous stress implements
+[`viscous_stress`](@ref Thunderbolt.viscous_stress)`(model, F, Ḟ, coefficients)`; its tangents are
+taken by automatic differentiation.
 
 ## Naming: three distinct "initial state" concepts
 

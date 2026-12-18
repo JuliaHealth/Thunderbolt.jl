@@ -265,6 +265,7 @@ end
 @inline Ferrite.getcelltype(mesh::SimpleMesh) = Ferrite.getcelltype(mesh.grid)
 @inline Ferrite.getcelltype(mesh::SimpleMesh, i::Int) = Ferrite.getcelltype(mesh.grid, i)
 @inline Ferrite.getcellset(mesh::SimpleMesh, name::String) = Ferrite.getcellset(mesh.grid, name)
+@inline Ferrite.getcellsets(mesh::SimpleMesh) = Ferrite.getcellsets(mesh.grid)
 @inline Ferrite.getfacetset(mesh::SimpleMesh, name::String) = Ferrite.getfacetset(mesh.grid, name)
 @inline Ferrite.getfacetsets(mesh::SimpleMesh) = Ferrite.getfacetsets(mesh.grid)
 @inline Ferrite.getnodeset(mesh::SimpleMesh, name::String) = Ferrite.getnodeset(mesh.grid, name)

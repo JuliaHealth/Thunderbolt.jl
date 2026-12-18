@@ -163,63 +163,72 @@ function transfer!(
 end
 
 
-#### Parameter <-> Solution
-# TODO generalize these below into something like
-# struct ParameterSyncronizer <: AbstractTransferOperator
-#     parameter_buffer
-#     index_range_global
-#     method
-# end
-# struct IdentityTransferOpeator <: AbstractTransferOperator end
-# syncronize_parameters!(integ, f, syncer::SimpleParameterSyncronizer) = transfer!(parameter_buffer.data, syncer.method, @view f.uparent[index_range_global])
-# transfer!(y, syncer::IdentityTransferOpeator, x) = y .= x
 """
-    Utility function to synchronize the volume in a split [`RSAFDQ2022Function`](@ref)
+    CopyTransfer()
+
+Transfer operator which copies the source values to the target, entry by entry.
 """
-struct VolumeTransfer0D3D{TP} <: AbstractTransferOperator
-    tying::TP
+struct CopyTransfer <: AbstractTransferOperator end
+
+transfer!(u_to::AbstractArray, ::CopyTransfer, u_from::AbstractArray) = copyto!(u_to, u_from)
+
+"""
+    ChildParameters(indices)
+
+Target of a [`ParameterSynchronizer`](@ref): the entries `indices` of the parameter object of the child
+which is synchronized. To be used if this object exists only once the child is initialized.
+"""
+struct ChildParameters{I}
+    indices::I
 end
 
-function OS.forward_sync_external!(
-    outer_integrator::OS.OperatorSplittingIntegrator,
-    inner_integrator::SciMLBase.DEIntegrator,
-    sync::VolumeTransfer0D3D,
-)
-    # Tying holds a buffer for the 3D problem with some meta information about the 0D problem
-    for chamber ∈ sync.tying.chambers
-        chamber.V⁰ᴰval = outer_integrator.u[chamber.V⁰ᴰidx_global]
+"""
+    ParameterSynchronizer(target, solution_indices, operator)
+
+Synchronizer for a child of a `GenericSplitFunction`. Before the child advances,
+`transfer!(target, operator, view(u, solution_indices))` is called, where `u` is the solution vector
+of the split the child belongs to. With [`ChildParameters`](@ref) as `target` the values are copied
+into the parameters of the child. A tuple of synchronizers is called in order.
+"""
+struct ParameterSynchronizer{B, I, OP}
+    target::B
+    solution_indices::I
+    operator::OP
+end
+
+const ParameterSynchronizers = Tuple{ParameterSynchronizer, Vararg{ParameterSynchronizer}}
+
+function _synchronize_parameters!(u, child, sync::ParameterSynchronizer)
+    transfer!(sync.target, sync.operator, view(u, sync.solution_indices))
+    return nothing
+end
+function _synchronize_parameters!(u, child, sync::ParameterSynchronizer{<:ChildParameters})
+    for (index, value) in zip(sync.target.indices, view(u, sync.solution_indices))
+        child.p[index] = value
     end
+    return nothing
 end
-function OS.backward_sync_external!(
-    outer_integrator::OS.OperatorSplittingIntegrator,
-    inner_integrator::SciMLBase.DEIntegrator,
-    sync::VolumeTransfer0D3D,
-)
-    nothing
-end
+_synchronize_parameters!(u, child, syncs::ParameterSynchronizers) =
+    foreach(sync -> _synchronize_parameters!(u, child, sync), syncs)
 
-"""
-    Utility function to synchronize the pressire in a split [`RSAFDQ2022Function`](@ref)
-"""
-struct PressureTransfer3D0D{TP} <: AbstractTransferOperator
-    tying::TP
-end
-
-function OS.forward_sync_external!(
-    outer_integrator::OS.OperatorSplittingIntegrator,
-    inner_integrator::SciMLBase.DEIntegrator,
-    sync::PressureTransfer3D0D,
-)
-    # Tying holds a buffer for the 3D problem with some meta information about the 0D problem
-    for chamber ∈ sync.tying.chambers
-        pressure = outer_integrator.u[chamber.pressure_dof_index]
-        inner_integrator.p[chamber.pressure_parameter_index_local] = pressure
-    end
-end
-function OS.backward_sync_external!(
-    outer_integrator::OS.OperatorSplittingIntegrator,
-    inner_integrator::SciMLBase.DEIntegrator,
-    sync::PressureTransfer3D0D,
-)
-    nothing
-end
+# One method per parent type, because OS.jl's fallbacks are specific in the parent only.
+OS.forward_sync_external!(
+    parent::OS.OperatorSplittingIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::Union{ParameterSynchronizer, ParameterSynchronizers},
+) = _synchronize_parameters!(parent.u, child, sync)
+OS.forward_sync_external!(
+    parent::OS.SplitSubIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::Union{ParameterSynchronizer, ParameterSynchronizers},
+) = _synchronize_parameters!(parent.u, child, sync)
+OS.backward_sync_external!(
+    parent::OS.OperatorSplittingIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::Union{ParameterSynchronizer, ParameterSynchronizers},
+) = nothing
+OS.backward_sync_external!(
+    parent::OS.SplitSubIntegrator,
+    child::SciMLBase.DEIntegrator,
+    sync::Union{ParameterSynchronizer, ParameterSynchronizers},
+) = nothing

@@ -74,7 +74,9 @@ end
 """
     field_dof_mapping(target_dh, target_sym, source_dh, source_sym)
 
-The wiring from every dof of field `target_sym` to the dof of `source_sym` at the same place.
+The wiring from every dof of field `target_sym` to the dof of `source_sym` at the same place, as a
+vector over the dofs `target_dh` distributes on the mesh. Algebraic dofs are numbered after those and
+have no entry.
 
 Built by walking the cells and matching `celldofs` entry by entry, rather than computed from an
 assumed numbering: the two handlers agree per cell because they carry the same interpolation on the
@@ -88,7 +90,7 @@ function field_dof_mapping(
     source_dh::Ferrite.AbstractDofHandler,
     source_sym::Symbol,
 )
-    dofs = zeros(Int, ndofs(target_dh))
+    dofs = zeros(Int, ndofs(target_dh) - _num_algebraic_dofs(target_dh))
     for sdh_target ∈ target_dh.subdofhandlers
         # Matched by cellset, not by position: the two handlers are built by separate loops over the
         # same subdomains, and nothing guarantees those loops agree on an order.

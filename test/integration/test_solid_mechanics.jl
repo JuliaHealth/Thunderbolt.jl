@@ -163,6 +163,12 @@ struct TestRampField end
 Thunderbolt.setup_coefficient_cache(coeff::TestRampField, ::QuadratureRule, ::SubDofHandler) = coeff
 Thunderbolt.evaluate_coefficient(::TestRampField, ::CellCache, ::QuadraturePoint, t) = 0.01 * t
 
+# A viscous stress which is linear in the displacement.
+struct TestLinearDashpot
+    η::Float64
+end
+Thunderbolt.viscous_stress(model::TestLinearDashpot, F, Ḟ, coefficients) = model.η * Ḟ
+
 struct TestCalciumQuadraticHatField end
 Thunderbolt.setup_coefficient_cache(
     coeff::TestCalciumQuadraticHatField,
@@ -547,7 +553,7 @@ end
             end
         end
 
-        # Regression: the boundary hooks of `NonlinearMultiDomainIntegrator2` used to look the
+        # Regression: the boundary hooks of the multi-domain integrator used to look the
         # subdomain name up in the *surface* subdomains, which is a different namespace from the
         # volumetric one its subintegrators are keyed by. They therefore claimed nothing and silently
         # dropped every weak boundary condition.
@@ -992,7 +998,8 @@ function solve_condensed_cuboid(
     newton,
     Δt,
     tend,
-    local_solver = Thunderbolt.GenericLocalNonlinearSolver(),
+    local_solver = Thunderbolt.GenericLocalNonlinearSolver();
+    wrap = identity,
 )
     mesh = generate_mesh(Hexahedron, (2, 2, 1), Vec((0.0, 0.0, 0.0)), Vec((1.0, 1.0, 0.2)))
     microstructure = OrthotropicMicrostructureModel(
@@ -1002,11 +1009,13 @@ function solve_condensed_cuboid(
     )
     model = QuasiStaticModel(
         :d,
-        ActiveStressModel(
-            Guccione1991PassiveModel(),
-            SimpleActiveStress(; Tmax = 220e3),
-            Thunderbolt.CaDrivenInternalSarcomereModel(sarcomere, ConstantCoefficient(1.0)),
-            microstructure,
+        wrap(
+            ActiveStressModel(
+                Guccione1991PassiveModel(),
+                SimpleActiveStress(; Tmax = 220e3),
+                Thunderbolt.CaDrivenInternalSarcomereModel(sarcomere, ConstantCoefficient(1.0)),
+                microstructure,
+            ),
         ),
         (),
     )
@@ -1174,8 +1183,7 @@ end
         end
     end
 
-    # `PrestressedMechanicalModel` has its own residual-only entry point, which pulls the stress back
-    # from the intermediate configuration without ever forming a tangent.
+    # The residual-only path of a wrapped material.
     @testset "Prestressed sheet" begin
         mref = CountingNewtonMonitor()
         reference = solve_prestressed_sheet(
@@ -1279,7 +1287,7 @@ end
     w      = Thunderbolt.stage_weights(sf)
     J      = Thunderbolt.getJ(op)
     r      = zeros(Thunderbolt.FerriteOperators.residual_size(op))
-    lsc    = stage.nlsolver.local_solver_cache
+    lsc    = only(stage.nlsolver.local_solver_cache)
 
     @test Thunderbolt.condense_internal!(op, w, states, p, ctx).converged
 
@@ -1607,6 +1615,132 @@ end
         dt = 1.0,
         verbose = false,
     )
+end
+
+@testset "Kelvin-Voigt material" begin
+    microstructure = ConstantCoefficient(
+        OrthotropicMicrostructure(Vec((1.0, 0.0, 0.0)), Vec((0.0, 1.0, 0.0)), Vec((0.0, 0.0, 1.0))),
+    )
+    elastic = PK1Model(Guccione1991PassiveModel(), microstructure)
+    damped(η) = KelvinVoigtModel(elastic, LinearViscousStress(; η))
+    newton = NewtonRaphsonSolver(inner_solver = UMFPACKFactorization(), max_iter = 10, tol = 1e-8)
+
+    @testset "The linear viscous stress is objective and dissipative" begin
+        law = LinearViscousStress(η = 2.0)
+        F = Tensor{2, 3}((1.1, 0.05, 0.0, -0.02, 0.95, 0.03, 0.01, 0.0, 1.02))
+        Ḟ = Tensor{2, 3}((0.3, -0.1, 0.2, 0.0, 0.4, 0.1, -0.2, 0.1, 0.05))
+        spin = Tensor{2, 3}((0.0, 0.7, -0.4, -0.7, 0.0, 1.0, 0.4, -1.0, 0.0))
+        P = Thunderbolt.viscous_stress(law, F, Ḟ, nothing)
+
+        # A rigid spin of the deformed body is not resisted.
+        @test norm(Thunderbolt.viscous_stress(law, F, spin ⋅ F, nothing)) < 1e-12
+        @test Thunderbolt.viscous_stress(law, F, Ḟ + spin ⋅ F, nothing) ≈ P
+
+        Ė = symmetric(transpose(F) ⋅ Ḟ)
+        @test P ⊡ Ḟ ≈ 2.0 * (Ė ⊡ Ė)
+    end
+
+    # A clamped block under a constant pressure. Without inertia the elastic block is in equilibrium
+    # after the first step, while the dashpot lets the damped one creep towards it.
+    function creep(material; Δt = 0.1, tend = 0.3)
+        mesh = generate_mesh(Hexahedron, (2, 2, 2))
+        dbcs = [Dirichlet(:d, getfacetset(mesh, "left"), (x, t) -> (0.0, 0.0, 0.0), [1, 2, 3])]
+        form = semidiscretize(
+            QuasiStaticModel(:d, material, (ConstantPressureBC(-1.0, "right"),)),
+            FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3); dbcs),
+            mesh,
+        )
+        integrator = init(
+            QuasiStaticProblem(form, (0.0, tend)),
+            BackwardEulerSolver(inner_solver = newton),
+            dt = Δt,
+            verbose = false,
+        )
+        solve!(integrator)
+        @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+        return norm(integrator.u)
+    end
+
+    @testset "Creep under backward Euler" begin
+        equilibrium = creep(elastic)
+        @test creep(damped(10.0)) < 0.9 * equilibrium
+        @test creep(damped(100.0)) < creep(damped(10.0))
+        @test creep(damped(10.0); Δt = 5.0, tend = 100.0) ≈ equilibrium rtol=1e-6
+    end
+
+    # The local problem is the one of the elastic material, so without viscosity nothing changes.
+    @testset "Condensed sarcomere in parallel, $(nameof(typeof(sarcomere)))" for (
+        sarcomere,
+        Δt,
+        tend,
+    ) in (
+        (Thunderbolt.RDQ20MFModel(), 2.5, 5.0),
+        (Thunderbolt.AsRateIndependent(Thunderbolt.RDQ20MFModel()), 0.5, 2.0),
+    )
+        cuboid_newton = NewtonRaphsonSolver(
+            inner_solver = UMFPACKFactorization(),
+            max_iter = 20,
+            tol = 1e-8,
+            enforce_monotonic_convergence = false,
+        )
+        viscous(η) = material -> KelvinVoigtModel(material, LinearViscousStress(; η))
+        solve_with(wrap) = solve_condensed_cuboid(sarcomere, cuboid_newton, Δt, tend; wrap)
+
+        reference = solve_with(identity)
+        inviscid = solve_with(viscous(0.0))
+        @test inviscid.sol.retcode == SciMLBase.ReturnCode.Success
+        @test inviscid.u ≈ reference.u rtol=1e-10
+
+        contracting = solve_with(viscous(1e5))
+        @test contracting.sol.retcode == SciMLBase.ReturnCode.Success
+        d = 1:ndofs(reference.f.dh)
+        @test norm(contracting.u[d]) < 0.9 * norm(reference.u[d])
+    end
+
+    # A linear dashpot in parallel to a linear material with a local problem poses a linear stage,
+    # which Newton solves in one step if the tangent is the exact one.
+    @testset "The tangent adds the correction of the local problem" begin
+        mesh = generate_mesh(Hexahedron, (2, 1, 1))
+        material = KelvinVoigtModel(
+            Thunderbolt.LinearMaxwellMaterial(E₀ = 70e3, E₁ = 20e3, μ = 1e3, η₁ = 1e3, ν = 0.3),
+            TestLinearDashpot(5e3),
+        )
+        dbcs = [
+            Dirichlet(:d, getfacetset(mesh, "left"), (x, t) -> (0.0, 0.0, 0.0), [1, 2, 3]),
+            Dirichlet(:d, getfacetset(mesh, "right"), (x, t) -> (0.1, 0.0, 0.0), [1, 2, 3]),
+        ]
+        form = semidiscretize(
+            QuasiStaticModel(:d, material, ()),
+            FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3); dbcs),
+            mesh,
+        )
+        integrator = init(
+            QuasiStaticProblem(form, (0.0, 0.3)),
+            BackwardEulerSolver(inner_solver = Thunderbolt.MultiLevelNewtonRaphsonSolver()),
+            dt = 0.1,
+            verbose = false,
+        )
+        for _ in intervals(integrator)
+            @test length(integrator.cache.stage.nlsolver.global_solver_cache.Θks) == 1
+        end
+        @test integrator.sol.retcode == SciMLBase.ReturnCode.Success
+    end
+
+    @testset "Rejected by continuation" begin
+        mesh = generate_mesh(Hexahedron, (1, 1, 1))
+        dbcs = [Dirichlet(:d, getfacetset(mesh, "left"), (x, t) -> (0.0, 0.0, 0.0), [1, 2, 3])]
+        form = semidiscretize(
+            QuasiStaticModel(:d, damped(1.0), ()),
+            FiniteElementDiscretization(Dict(:d => LagrangeCollection{1}()^3); dbcs),
+            mesh,
+        )
+        @test_throws "KelvinVoigtModel" init(
+            QuasiStaticProblem(form, (0.0, 1.0)),
+            HomotopyPathSolver(newton),
+            dt = 1.0,
+            verbose = false,
+        )
+    end
 end
 
 @testset "Convergence driven step size control with backward Euler" begin

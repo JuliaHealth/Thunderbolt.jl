@@ -57,6 +57,9 @@ bibtex_plugin = CitationBibliography(
                 "EP05: Eikonal Models (WIP)" => "tutorials/ep05_eikonal.md",
                 "EP06: Pacemakers (TODO)" => "tutorials/ep06_pacemaker.md",
             ],
+            "Electromechanics" => [
+                "EM01: Contracting Bar" => "tutorials/em01_simple-electromechanics.md",
+            ],
         ],
         "Topic Guides" => [
             "Overview" => "topics/index.md",

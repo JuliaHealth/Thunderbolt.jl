@@ -304,6 +304,8 @@ Base.@kwdef struct MultiLevelNewtonRaphsonSolver <: AbstractNonlinearSolver
     local_solver::AbstractNonlinearSolver = GenericLocalNonlinearSolver()
 end
 
+_linear_solver(solver::MultiLevelNewtonRaphsonSolver) = _linear_solver(solver.newton)
+
 # Both parameters stay. The local solver cache is handed down to the element caches and read inside
 # the quadrature point loop, which is the one place in this stack where a dynamic dispatch is not
 # free; the global cache no longer varies with the solver configuration anyway.

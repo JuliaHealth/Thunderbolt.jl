@@ -28,9 +28,9 @@ function MTKLumpedCicuitModel(sys, u0, pressure_symbols)
     )
 end
 
-function ODEFunction(model::MTKLumpedCicuitModel)
-    return model.prob.f.sys
-end
+# The child of a split is the system itself, so that the splitting integrator builds its problem with
+# everything ModelingToolkit attaches to it. The system keeps its own defaults.
+_circuit_child(model::MTKLumpedCicuitModel, defaults) = model.prob.f.sys
 
 solution_size(model::MTKLumpedCicuitModel) = length(model.prob.u0)
 num_states(model::MTKLumpedCicuitModel) = length(model.prob.u0)
