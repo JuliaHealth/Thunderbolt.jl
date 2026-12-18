@@ -505,7 +505,7 @@ function validate()
         K = let op = setup_operator(
                 AssemblyStrategy(SequentialCPUDevice();
                     form = FullAssembly(StandardOperatorSpecification(;
-                        sparsity_entries = FOE.interior_facet_entries!))),
+                        pattern = OperatorPattern(; entries = FOE.interior_facet_entries!)))),
                 FOE.SIPGDiffusionIntegrator(
                     D_ISO, SIPG_ETA, QuadratureRuleCollection(order + 1),
                     FerriteOperators.FacetQuadratureRuleCollection(order + 1), :φₘ),

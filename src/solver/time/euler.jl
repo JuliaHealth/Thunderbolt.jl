@@ -339,13 +339,20 @@ setup_local_solver_cache(f::ElastodynamicsFunction, solver::MultiLevelNewtonRaph
 
 # The previous solution, the internal state and the reconstructed velocity reach the element as slots
 # of the step, so only the local solver cache has to be woven into the integrator here.
-setup_stage_operator(f::QuasiStaticFunction, solver::BackwardEulerSolver, local_solver_cache, t₀) =
-    setup_operator(
-        _stage_strategy(get_strategy(f), f.dh, getch(f), solver),
-        _annotate_with_local_solver_cache(f.integrator, local_solver_cache),
+function setup_stage_operator(
+    f::QuasiStaticFunction,
+    solver::BackwardEulerSolver,
+    local_solver_cache,
+    t₀,
+)
+    integrator = _annotate_with_local_solver_cache(f.integrator, local_solver_cache)
+    return setup_operator(
+        _stage_strategy(get_strategy(f), integrator, f.dh, getch(f), solver),
+        integrator,
         f.dh;
         slots = THUNDERBOLT_STAGE_SLOTS,
     )
+end
 
 """
     _setup_backward_euler_stage(f, solver, uprev, t₀)

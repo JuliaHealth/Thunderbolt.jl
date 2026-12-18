@@ -29,6 +29,7 @@ import FerriteOperators:
     MatrixFreeAction,
     BlockRowAssembly,
     StandardOperatorSpecification,
+    OperatorPattern,
     SequentialScheduling,
     ColoredScheduling,
     AbstractGPUDevice,

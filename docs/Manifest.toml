@@ -762,9 +762,9 @@ version = "0.2.5"
 
 [[deps.FerriteOperators]]
 deps = ["Atomix", "ConcreteStructs", "Ferrite", "ForwardDiff", "LinearAlgebra", "PrecompileTools", "Preferences", "Reexport", "SparseArrays", "StaticArrays", "TimerOutputs", "Unrolled", "VTKBase", "WriteVTK"]
-git-tree-sha1 = "5e2c629a0471c3b6b1352e07dd2c5e40fc15e5b3"
+git-tree-sha1 = "6d2456578328b73c769ecca91de07209583a0d1a"
 uuid = "27d9367a-5072-424e-9c5f-fe582399bac3"
-version = "0.6.0"
+version = "0.6.1"
 weakdeps = ["Adapt", "BlockArrays", "KernelAbstractions", "Polyester"]
 
     [deps.FerriteOperators.extensions]

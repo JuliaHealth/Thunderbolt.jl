@@ -958,6 +958,33 @@ end
         return f, copy(integrator.u)
     end
 
+    @testset "mass and tangent share one sparsity pattern" begin
+        f = semidiscretize(
+            RSAFDQ2022Split(RSAFDQ2022Model(ideal_lv_models(1e-3), circuit, coupler)),
+            discretization,
+            ideal_lv_mesh,
+        ).functions[1]
+        # Without a block layout the entries of the pressure sit among those of the displacement.
+        plain = GeneralizedAlphaSolver(;
+            ρ∞ = 0.8,
+            inner_solver = NewtonRaphsonSolver(; inner_solver = LinearSolve.UMFPACKFactorization()),
+        )
+        stage = Thunderbolt.setup_stage_operator(
+            f,
+            plain,
+            Thunderbolt.setup_local_solver_cache(f, plain.inner_solver),
+            0.0,
+        )
+        J = Thunderbolt.getJ(stage)
+        M = Thunderbolt.FerriteOperators.operator_payload(stage.M)
+        @test J isa SparseMatrixCSC
+        @test rowvals(M) == rowvals(J)
+        @test [first(nzrange(M, col)) for col in axes(M, 2)] == [first(nzrange(J, col)) for col in axes(J, 2)]
+        pdof = only(algebraic_dofs(f.structural.dh, :pₗᵥ))
+        @test length(nzrange(J, pdof)) > 1
+        @test all(iszero, M[:, pdof])
+    end
+
     @testset "the split runs with a dynamic child" begin
         f, u = solve_split(ideal_lv_models(1e-3), dynamic, 3.0, 1.0)
         f3D = f.functions[1]
@@ -1599,10 +1626,15 @@ end
             generate_mesh(Hexahedron, (1, 1, 1)),
         )
         solver = HomotopyPathSolver(NewtonRaphsonSolver())
-        strategy =
-            Thunderbolt._stage_strategy(Thunderbolt.get_strategy(plain), plain.dh, plain.ch, solver)
+        strategy = Thunderbolt._stage_strategy(
+            Thunderbolt.get_strategy(plain),
+            plain.integrator,
+            plain.dh,
+            plain.ch,
+            solver,
+        )
         spec = Thunderbolt.FerriteOperators.operator_specification(strategy.form)
-        @test spec.constraint_handler === plain.ch
+        @test spec.pattern.constraint_handler === plain.ch
     end
 
     @testset "V⁰ᴰ enters each chamber row alone" begin

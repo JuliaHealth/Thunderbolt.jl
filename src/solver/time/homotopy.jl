@@ -130,17 +130,20 @@ setup_local_solver_cache(f::QuasiStaticFunction, solver::HomotopyPathSolver) =
 # could solve -- a `NullFunction` has no elements at all.
 setup_local_solver_cache(f, ::HomotopyPathSolver) = nothing
 
-setup_stage_operator(
+function setup_stage_operator(
     f::AbstractSemidiscreteFunction,
     solver::HomotopyPathSolver,
     local_solver_cache,
     t₀,
-) = setup_operator(
-    _stage_strategy(get_strategy(f), f.dh, getch(f), solver),
-    _annotate_with_local_solver_cache(get_volume_integrator(f), local_solver_cache),
-    f.dh;
-    slots = THUNDERBOLT_STAGE_SLOTS,
 )
+    integrator = _annotate_with_local_solver_cache(get_volume_integrator(f), local_solver_cache)
+    return setup_operator(
+        _stage_strategy(get_strategy(f), integrator, f.dh, getch(f), solver),
+        integrator,
+        f.dh;
+        slots = THUNDERBOLT_STAGE_SLOTS,
+    )
+end
 
 # A `NullFunction` matches both the null method (any solver) and the continuation method (any
 # function), and neither signature dominates. The answer is the null operator either way.

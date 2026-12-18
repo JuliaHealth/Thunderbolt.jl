@@ -13,33 +13,39 @@ _linear_solver(alg) = alg
 _linear_solver(solver::AbstractSolver) = _linear_solver(solver.inner_solver)
 
 """
-    _stage_strategy(strategy, dh, ch, solver)
+    _stage_strategy(strategy, integrator, dh, ch, solver)
 
-The assembly strategy of the stage operator `solver` builds over `dh`: `strategy` with room for the
-constraints of `ch` in the matrix, and with the block layout the linear solver of `solver` asks
-for ([`linear_block_sizes`](@ref)). A strategy without a standard operator specification is
-returned as it is.
+The assembly strategy of the stage operators `solver` builds over `dh`: `strategy` with one sparsity
+pattern for the entries `integrator` declares and the constraints of `ch`, and with the block layout
+the linear solver of `solver` asks for ([`linear_block_sizes`](@ref)). Every operator set up with it
+shares that pattern. A strategy without a standard operator specification is returned as it is.
 """
-function _stage_strategy(strategy, dh, ch, solver)
+function _stage_strategy(strategy, integrator, dh, ch, solver)
     spec = FerriteOperators.operator_specification(strategy.form)
     spec isa StandardOperatorSpecification || return strategy
+    pattern = _stage_pattern(spec.pattern, integrator, ch)
     block_sizes = linear_block_sizes(_linear_solver(solver), dh)
-    shared = (;
-        algebraic_couplings = spec.algebraic_couplings,
-        constraint_handler = spec.constraint_handler === nothing ? ch : spec.constraint_handler,
-        sparsity_entries = spec.sparsity_entries,
-    )
     # CSC blocks, because a direct solver factorizes the diagonal blocks.
     new_spec =
         block_sizes === nothing ?
-        StandardOperatorSpecification(; shared..., matrix_type = spec.matrix_type) :
+        StandardOperatorSpecification(; pattern, matrix_type = spec.matrix_type) :
         FerriteOperators.BlockedOperatorSpecification(
             block_sizes,
             BlockMatrix{Float64, Matrix{SparseMatrixCSC{Float64, Int}}};
-            shared...,
+            pattern,
         )
     return AssemblyStrategy(FullAssembly(new_spec), strategy.scheduling, strategy.device)
 end
+
+# The pattern of the user with `integrator` and, unless it has constraints of its own, `ch` added.
+_stage_pattern(::Nothing, integrator, ch) =
+    OperatorPattern(; integrators = (integrator,), constraint_handler = ch)
+_stage_pattern(pattern::OperatorPattern, integrator, ch) = OperatorPattern(;
+    integrators = (pattern.integrators..., integrator),
+    algebraic_couplings = pattern.algebraic_couplings,
+    constraint_handler = pattern.constraint_handler === nothing ? ch : pattern.constraint_handler,
+    entries = pattern.entries,
+)
 
 # Nonlinear
 setup_stage_operator(f::NullFunction, solver::AbstractSolver, local_solver_cache, t₀) =
@@ -208,9 +214,8 @@ function _device_assembly_strategy(
     return AssemblyStrategy(
         FullAssembly(
             StandardOperatorSpecification(;
-                algebraic_couplings = spec.algebraic_couplings,
-                constraint_handler  = spec.constraint_handler,
-                matrix_type         = system_matrix_type,
+                pattern = spec.pattern,
+                matrix_type = system_matrix_type,
             ),
         ),
         strategy.scheduling,

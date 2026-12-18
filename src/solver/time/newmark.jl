@@ -137,12 +137,9 @@ velocity; see [LunSim:2006:scm](@cite) for Newmark and α-methods with constrain
 and velocity. Velocity and acceleration are then affine in `u + Δt W μ`, with one column `M⁻¹Gᵀ` in
 `W` per constraint, for the gradient `G` of the constraint at the initial state.
 """
-mutable struct InertiaStageOperator{OpType, MassOpType, PositionsType, VectorType, T} <:
-               AbstractNonlinearOperator
+mutable struct InertiaStageOperator{OpType, MassOpType, VectorType, T} <: AbstractNonlinearOperator
     const op::OpType
     const M::MassOpType
-    # Where the stored entries of `M` sit among those of the matrix of `op`.
-    const mass_positions::PositionsType
     # Displacement at which the acceleration vanishes, written once per step. One entry per
     # displacement dof, which lead the numbering of the stage.
     const ũ::VectorType
@@ -198,37 +195,24 @@ function _add_mass_action!(out, M::BlockMatrix, x, α)
     return out
 end
 
-# The index in `nonzeros(J)` of every stored entry of `M`, block by block for a block matrix. The
-# terms of the tangent outside the cells add entries to its pattern which the mass does not have.
-function _nonzero_positions(J::SparseMatrixCSC, M::SparseMatrixCSC)
-    Jrows, Mrows = rowvals(J), rowvals(M)
-    positions = Vector{Int}(undef, nnz(M))
-    for col in axes(M, 2), k in nzrange(M, col)
-        range = nzrange(J, col)
-        i = searchsortedfirst(view(Jrows, range), Mrows[k])
-        i ≤ length(range) && Jrows[range[i]] == Mrows[k] ||
-            error("The mass matrix has the entry ($(Mrows[k]), $col), which the tangent has not.")
-        positions[k] = range[i]
-    end
-    return positions
-end
-_nonzero_positions(J::BlockMatrix, M::BlockMatrix) = map(_nonzero_positions, blocks(J), blocks(M))
-# Any other matrix type has to share its pattern with the mass.
-function _nonzero_positions(J, M)
-    length(nonzeros(J)) == length(nonzeros(M)) || error(
-        "The mass matrix and the tangent are $(nameof(typeof(J))) matrices of different sparsity " *
-        "pattern, which cannot be combined.",
-    )
-    return Colon()
-end
-
-# J ← J + α M
-function _add_scaled!(J, M, α, positions)
-    @views nonzeros(J)[positions] .+= α .* nonzeros(M)
+# J ← J + α M on one sparsity pattern, block by block for a block matrix.
+function _add_scaled!(J, M, α)
+    Jnz = nonzeros(J)
+    Mnz = nonzeros(M)
+    @inbounds @.. Jnz = Jnz + α * Mnz
     return nothing
 end
-_add_scaled!(J::BlockMatrix, M::BlockMatrix, α, positions) =
-    foreach((Jb, Mb, p) -> _add_scaled!(Jb, Mb, α, p), blocks(J), blocks(M), positions)
+_add_scaled!(J::BlockMatrix, M::BlockMatrix, α) =
+    foreach((Jb, Mb) -> _add_scaled!(Jb, Mb, α), blocks(J), blocks(M))
+
+# Mass and tangent are allocated on one pattern, which the update of the tangent relies on.
+_assert_shared_pattern(J, M) =
+    length(nonzeros(J)) == length(nonzeros(M)) || error(
+        "The mass matrix has $(length(nonzeros(M))) stored entries and the tangent " *
+        "$(length(nonzeros(J))). Both have to be allocated on one sparsity pattern.",
+    )
+_assert_shared_pattern(J::BlockMatrix, M::BlockMatrix) =
+    foreach(_assert_shared_pattern, blocks(J), blocks(M))
 
 # a(u) = (u - ũ)/c, on the displacement dofs. `u` carries the algebraic unknowns and the condensed
 # internal variables behind them, which have no acceleration.
@@ -248,7 +232,7 @@ end
 # J ← K + M/c
 function _add_inertia_linearization!(sop::InertiaStageOperator, ∂v)
     J = getJ(sop)
-    _add_scaled!(J, FerriteOperators.operator_payload(sop.M), inv(sop.c), sop.mass_positions)
+    _add_scaled!(J, FerriteOperators.operator_payload(sop.M), inv(sop.c))
     # The columns of the second multipliers: `M Δt W / c` from the inertia and, with the weight `∂v`
     # of the rate slot, the velocity `∂v Δt W` in the rows of the constraint rates. Any other row
     # which reads the rate, such as the one of a dashpot, lacks its entry.
@@ -583,16 +567,13 @@ function setup_stage_operator(
 )
     structural = f.structural
     dh = structural.dh
-    # One strategy for both, so that the mass has the layout of the tangent.
-    strategy = _stage_strategy(get_strategy(f), dh, getch(structural), solver)
-    op = setup_operator(
-        strategy,
-        _annotate_with_local_solver_cache(structural.integrator, local_solver_cache),
-        dh;
-        slots = THUNDERBOLT_STAGE_SLOTS,
-    )
+    integrator = _annotate_with_local_solver_cache(structural.integrator, local_solver_cache)
+    # One strategy for both, because the inertia is added to the tangent entry by entry.
+    strategy = _stage_strategy(get_strategy(f), integrator, dh, getch(structural), solver)
+    op = setup_operator(strategy, integrator, dh; slots = THUNDERBOLT_STAGE_SLOTS)
     mass_operator = setup_operator(strategy, f.mass_term, solver, dh)
     _assert_combinable_mass(mass_operator)
+    _assert_shared_pattern(getJ(op), FerriteOperators.operator_payload(mass_operator))
     @timeit_debug "mass assembly" update_operator!(
         mass_operator,
         nothing,
@@ -603,7 +584,6 @@ function setup_stage_operator(
     return InertiaStageOperator(
         op,
         mass_operator,
-        _nonzero_positions(getJ(op), FerriteOperators.operator_payload(mass_operator)),
         zeros(n),
         zeros(ndofs(dh)),
         one(Float64), # overwritten by the first step
