@@ -179,6 +179,22 @@ end
         # The abandoned attempt shows only in the residual evaluations it cost.
         @test recycled.stage.nresidual > fresh.stage.nresidual
     end
+
+    @testset "and so is one whose step the kept Jacobian does not confirm" begin
+        # Natural monotonicity test: from where its step led, the kept Jacobian asks for a longer
+        # one. The attempt ends there instead of going on from that iterate, whether the Jacobian
+        # was to be replaced next (`Θmax = 1/4`) or kept once more (`Θmax = 0.9`).
+        fresh = solve_load_step(FreshJacobian(); load = 0.3)
+        for Θmax in (1 / 4, 0.9)
+            recycled = solve_load_step(RecycledJacobian(; Θmax); load = 0.3)
+            @test recycled.converged
+            @test recycled.u ≈ fresh.u rtol = 1e-12
+            @test recycled.steps == fresh.steps
+            # The abandoned attempt shows only in the residual evaluations of its two iterates.
+            @test recycled.stage.nresidual == fresh.stage.nresidual + 2
+            @test recycled.stage.njacobian == fresh.stage.njacobian
+        end
+    end
 end
 
 # Hands every step but the first the Jacobian of the initial guess, and records what it was told.

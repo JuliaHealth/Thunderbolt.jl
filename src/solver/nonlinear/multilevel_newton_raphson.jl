@@ -836,6 +836,8 @@ function _newton!(
     residualnormprev = zero(T)
     incrementnormprev = zero(T)
     reused = false
+    # Whether the last step was taken with a Jacobian which was not assembled at its own iterate
+    kept = false
     cache.iter = -1
     while true
         cache.iter += 1
@@ -878,12 +880,23 @@ function _newton!(
                 linear_tolerance(forcing_cache),
             )
             if needs_new_jacobian(jacobian_cache, sf, iter, Θ)
-                # The Jacobian at hand may still tell that the iterate needs no further step.
-                if uses_simplified_correction(convergence) && has_factorization(linear_solver_cache)
+                # Before the Jacobian at hand is replaced, its simplified Newton correction of the
+                # iterate tells two things: whether a step which was taken with it as a kept
+                # Jacobian led closer to the solution, and whether a further step is needed at all.
+                tested = enforce_monotonic_convergence && kept
+                if (tested || uses_simplified_correction(convergence)) &&
+                   has_factorization(linear_solver_cache)
                     correctionnorm =
                         _simplified_correction_norm(u, sf, cache, linear_solver_cache)::T
                     Θ̄ = correctionnorm / incrementnormprev
-                    if confirms_convergence(convergence, correctionnorm, Θ̄)::Bool
+                    if tested && !(correctionnorm < incrementnormprev)
+                        push!(residual_ratios, Inf)
+                        push!(increment_ratios, Inf)
+                        @debug "Step not confirmed by its kept Jacobian. Aborting. Θ̄ = $Θ̄" _group=:nlsolve
+                        return (false, reused)
+                    end
+                    if uses_simplified_correction(convergence) &&
+                       confirms_convergence(convergence, correctionnorm, Θ̄)::Bool
                         push!(residual_ratios, 0.0)
                         push!(increment_ratios, 0.0)
                         break
@@ -896,6 +909,7 @@ function _newton!(
             end
         end
         reused |= !fresh
+        kept = !fresh
 
         update_linear_tolerance!(forcing_cache, linear_solver_cache, residualnorm, iter, !fresh)
         solve_succeeded, incrementnorm = _newton_increment_step!(
@@ -921,6 +935,15 @@ function _newton!(
             end
             if enforce_monotonic_convergence && min(Θr, ΘΔ) ≥ 1.0
                 @debug "Newton-Raphson diverged. Aborting. ||r|| = $residualnorm" _group=:nlsolve
+                return (false, reused)
+            end
+            # A step with a kept Jacobian is the simplified Newton correction of the step before
+            # it, so the same test as above comes without a further solve.
+            if enforce_monotonic_convergence &&
+               kept &&
+               ΘΔ ≥ 1.0 &&
+               has_factorization(linear_solver_cache)
+                @debug "Step not confirmed by its kept Jacobian. Aborting. Θ̄ = $ΘΔ" _group=:nlsolve
                 return (false, reused)
             end
         end

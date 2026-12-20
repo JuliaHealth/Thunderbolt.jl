@@ -174,6 +174,7 @@ With an iterative linear solver of relative tolerance $\eta$ the contraction fac
 
 [`RecycledJacobian`](@ref) works with fixed limits on $\Theta$ and on the relative change of the weight $c$ ([`Thunderbolt.step_size_weight`](@ref)).
 It assembles and factorizes together, and it repeats a solve which fails with a kept matrix with a new one.
+A solve also fails if a step is not confirmed by the kept matrix it was taken with: from the iterate which the step led to, the step with the same matrix has to be shorter, the natural monotonicity test [Deu:2004:nmn; Sec. 3.3.2](@cite).
 
 ## References
 

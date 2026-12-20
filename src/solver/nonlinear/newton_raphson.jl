@@ -156,15 +156,15 @@ The contraction test is the residual based convergence monitor of the simplified
 convergence domain.
 
 A solve which fails with a recycled Jacobian is repeated from its initial guess with a
-[`FreshJacobian`](@ref). Recycling can still cost more than iterations:
+[`FreshJacobian`](@ref). That includes a solve in which the kept Jacobian does not confirm a step
+(`enforce_monotonic_convergence` of the [`NewtonRaphsonSolver`](@ref)), so that the iteration does
+not go on from an iterate which such a step has thrown far from the solution. The test needs a
+factorization. With a Krylov method the iteration does go on from there, and the convergence test
+can accept an iterate on the way back (see [`ScaledIncrementTolerance`](@ref)).
 
-  * A step size control which reads the contractions of a solve ([`HomotopyPathSolver`](@ref))
-    reads those of the kept Jacobian, and may reject a converged step or shorten the next one for
-    them.
-  * A step with a kept Jacobian can lead far from the solution without failing the solve. The solve
-    then continues from that iterate with a new Jacobian instead of starting over, and the
-    convergence test can accept an iterate on the way back (see
-    [`ScaledIncrementTolerance`](@ref)).
+Recycling can cost more than iterations all the same: a step size control which reads the
+contractions of a solve ([`HomotopyPathSolver`](@ref)) reads those of the kept Jacobian, and may
+reject a converged step or shorten the next one for them.
 
 The topic guide has the background: [Jacobian recycling](@ref theory_jacobian-recycling).
 """
@@ -175,7 +175,7 @@ end
 
 mutable struct RecycledJacobianCache
     const parameters::RecycledJacobian
-    # Whether there is a Jacobian to recycle: none before the first assembly and after a failed solve
+    # False before the first assembly and after a failed solve: no Jacobian to recycle
     available::Bool
     # `step_size_weight` the Jacobian was assembled with
     weight::Float64
@@ -412,9 +412,15 @@ increments against the error tolerances of the time integration, the `abstol` an
 may leave.
 
 `enforce_monotonic_convergence` ends a solve as failed at a step which contracted neither the
-residual nor the increment. With it the step size controls of the load stepping
-([`HomotopyPathSolver`](@ref)) also reject a step whose solve converged, if one of its contractions
-was above their limit.
+residual nor the increment. Of a kept Jacobian it asks more, where the linear solver holds a
+factorization: steps with the same Jacobian have to get shorter, and before the Jacobian is
+replaced, the step which it would take from the current iterate (the simplified Newton correction)
+has to be shorter than the last one it took. This is the natural monotonicity test
+[Deu:2004:nmn; Sec. 3.3.2](@cite), applied to the steps of a kept Jacobian. A step with a new
+Jacobian which is followed by one with another new Jacobian is not held to it: the first step of an
+ordinary Newton iteration often fails the test, and the iteration converges all the same. With the
+option the step size controls of the load stepping ([`HomotopyPathSolver`](@ref)) also reject a
+step whose solve converged, if one of its contractions was above their limit.
 """
 Base.@kwdef struct NewtonRaphsonSolver <: AbstractNonlinearSolver
     # Maximum number of iterations
