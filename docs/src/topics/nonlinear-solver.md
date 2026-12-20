@@ -172,7 +172,7 @@ With an iterative linear solver of relative tolerance $\eta$ the contraction fac
 | Convergence test on the increments, in the error norm of the time integration | [`ScaledIncrementTolerance`](@ref) |
 | Tolerance of the linear solver which follows the contraction | [`EisenstatWalkerForcing`](@ref) |
 
-[`RecycledJacobian`](@ref) works with fixed limits on $\Theta$, on the number of solves which a matrix has served, and on the relative change of the weight $c$ ([`Thunderbolt.step_size_weight`](@ref)).
+[`RecycledJacobian`](@ref) works with fixed limits on $\Theta$ and on the relative change of the weight $c$ ([`Thunderbolt.step_size_weight`](@ref)).
 It assembles and factorizes together, and it repeats a solve which fails with a kept matrix with a new one.
 
 ## References

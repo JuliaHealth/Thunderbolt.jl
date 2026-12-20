@@ -140,15 +140,14 @@ factorization of the later steps at the expense of linear convergence.
 struct FrozenJacobian end
 
 """
-    RecycledJacobian(; Θmax = 1/4, max_age = 20, Δt_tol = 0.3)
+    RecycledJacobian(; Θmax = 1/4, Δt_tol = 0.3)
 
 Newton-like iteration [Deu:2004:nmn; Sec. 2.1.3](@cite) with a Jacobian which outlives the solve it
 was assembled in: a solve starts with the matrix, the factorization and the preconditioner the
 previous one ended with. A new Jacobian is assembled at the current iterate if
 
   * the last step contracted the residual by a factor worse than `Θmax`, not counting what the
-    tolerance of the linear solver accounts for ([`exact_solve_contraction`](@ref)),
-  * the Jacobian has served `max_age` solves, or
+    tolerance of the linear solver accounts for ([`exact_solve_contraction`](@ref)), or
   * the weight with which the time step size enters the Jacobian ([`step_size_weight`](@ref))
     differs from the one it was assembled with by more than the fraction `Δt_tol`.
 
@@ -157,20 +156,27 @@ The contraction test is the residual based convergence monitor of the simplified
 convergence domain.
 
 A solve which fails with a recycled Jacobian is repeated from its initial guess with a
-[`FreshJacobian`](@ref), so recycling can cost iterations but not a time step.
+[`FreshJacobian`](@ref). Recycling can still cost more than iterations:
+
+  * A step size control which reads the contractions of a solve ([`HomotopyPathSolver`](@ref))
+    reads those of the kept Jacobian, and may reject a converged step or shorten the next one for
+    them.
+  * A step with a kept Jacobian can lead far from the solution without failing the solve. The solve
+    then continues from that iterate with a new Jacobian instead of starting over, and the
+    convergence test can accept an iterate on the way back (see
+    [`ScaledIncrementTolerance`](@ref)).
 
 The topic guide has the background: [Jacobian recycling](@ref theory_jacobian-recycling).
 """
 Base.@kwdef struct RecycledJacobian
     Θmax::Float64 = 1 / 4
-    max_age::Int = 20
     Δt_tol::Float64 = 0.3
 end
 
 mutable struct RecycledJacobianCache
     const parameters::RecycledJacobian
-    # Solves the Jacobian has served. Negative if there is none to recycle.
-    age::Int
+    # Whether there is a Jacobian to recycle: none before the first assembly and after a failed solve
+    available::Bool
     # `step_size_weight` the Jacobian was assembled with
     weight::Float64
 end
@@ -193,27 +199,26 @@ solve into the next. The Newton iteration reports each assembly and the outcome 
 and repeats a failed solve with the `fallback_jacobian`, if the strategy names one.
 """
 setup_jacobian_cache(strategy) = strategy
-setup_jacobian_cache(strategy::RecycledJacobian) = RecycledJacobianCache(strategy, -1, NaN)
+setup_jacobian_cache(strategy::RecycledJacobian) = RecycledJacobianCache(strategy, false, NaN)
 
 needs_new_jacobian(::FreshJacobian, sf, iter, Θ) = true
 needs_new_jacobian(::FrozenJacobian, sf, iter, Θ) = iter == 0
 function needs_new_jacobian(cache::RecycledJacobianCache, sf, iter, Θ)
-    (; Θmax, max_age, Δt_tol) = cache.parameters
+    (; Θmax, Δt_tol) = cache.parameters
     iter > 0 && return Θ > Θmax
-    cache.age < 0 && return true
-    return cache.age ≥ max_age || abs(step_size_weight(sf) / cache.weight - 1) > Δt_tol
+    return !cache.available || abs(step_size_weight(sf) / cache.weight - 1) > Δt_tol
 end
 
 jacobian_assembled!(jacobian_cache, sf) = nothing
 function jacobian_assembled!(cache::RecycledJacobianCache, sf)
-    cache.age = 0
+    cache.available = true
     cache.weight = step_size_weight(sf)
     return nothing
 end
 
 solve_finished!(jacobian_cache, converged::Bool) = nothing
 function solve_finished!(cache::RecycledJacobianCache, converged::Bool)
-    cache.age = converged ? cache.age + 1 : -1
+    converged || (cache.available = false)
     return nothing
 end
 
@@ -304,6 +309,10 @@ i.e. once the estimated distance to the solution is the fraction `κ` of the err
 integration tolerates. The tolerance is one on every solve: what the solves of a time integration
 leave behind adds up over its steps.
 
+The estimate presumes an iteration which keeps contracting at the rate of its last step. The test
+reads the increments and not the residual, so an iterate far from the solution can pass it if the
+steps there are short, as they are while an iteration recovers slowly from a step which overshot.
+
 A step without a contraction to go by is judged by its own length, `η = 1`. That is the first step
 of a solve, and a step which did not contract, so that an iteration which has reached the accuracy
 of its residual evaluation ends instead of failing. Hairer and Wanner take `η^0.8` of the previous
@@ -373,7 +382,8 @@ confirms_convergence(test::ScaledIncrementTolerance, correctionnorm, Θ̄) =
     Θ̄ < 1 / 2 && correctionnorm ≤ test.κ * (1 - 2Θ̄)
 
 """
-    NewtonRaphsonSolver(; inner_solver, max_iter, jacobian, forcing, convergence, monitor)
+    NewtonRaphsonSolver(; inner_solver, max_iter, jacobian, forcing, convergence,
+        enforce_monotonic_convergence, monitor)
 
 Newton-Raphson solver to solve nonlinear problems of the form `F(u) = 0`.
 
@@ -400,6 +410,11 @@ see [`EisenstatWalkerForcing`](@ref).
 increments against the error tolerances of the time integration, the `abstol` and `reltol` of
 `init`, and `convergence = ScaledIncrementTolerance(; κ)` sets the fraction of them which a solve
 may leave.
+
+`enforce_monotonic_convergence` ends a solve as failed at a step which contracted neither the
+residual nor the increment. With it the step size controls of the load stepping
+([`HomotopyPathSolver`](@ref)) also reject a step whose solve converged, if one of its contractions
+was above their limit.
 """
 Base.@kwdef struct NewtonRaphsonSolver <: AbstractNonlinearSolver
     # Maximum number of iterations

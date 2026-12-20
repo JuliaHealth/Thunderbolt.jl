@@ -438,6 +438,21 @@ Thunderbolt.step_size_weight(sf::WeightedStage) = sf.weight
     end
 end
 
+@testset "A recycled Jacobian is not given up for the number of solves it has served" begin
+    newton = NewtonRaphsonSolver(; inner_solver = UMFPACKFactorization())
+    _, cache = cuboid_cache(newton)
+    recycled = Thunderbolt.setup_jacobian_cache(RecycledJacobian())
+    stage = WeightedStage(cache.stage_function, 4.0)
+    Thunderbolt.jacobian_assembled!(recycled, stage)
+    for _ = 1:100
+        Thunderbolt.solve_finished!(recycled, true)
+    end
+    @test !Thunderbolt.needs_new_jacobian(recycled, stage, 0, NaN)
+    # A solve which failed with it ends its service.
+    Thunderbolt.solve_finished!(recycled, false)
+    @test Thunderbolt.needs_new_jacobian(recycled, stage, 0, NaN)
+end
+
 @testset "Continuation solves for its initial state" begin
     newton = NewtonRaphsonSolver(; inner_solver = UMFPACKFactorization(), max_iter = 20)
     f = cuboid_function()
