@@ -12,6 +12,13 @@ SciMLBase.has_kwargs(::AbstractSemidiscreteProblem) = false
 SciMLBase.isinplace(::AbstractSemidiscreteProblem) = true
 solution_size(prob::AbstractSemidiscreteProblem) = solution_size(prob.f)
 
+function Base.show(io::IO, ::MIME"text/plain", prob::AbstractSemidiscreteProblem)
+    println(io, nameof(typeof(prob)), ":")
+    println(io, "  function: ", nameof(typeof(prob.f)))
+    println(io, "  time span: ", prob.tspan)
+    print(io, "  initial state: ", length(prob.u0), " values")
+end
+
 
 """
     AbstractPointwiseProblem <: AbstractSemidiscreteProblem
